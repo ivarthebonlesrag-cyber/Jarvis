@@ -255,9 +255,18 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
                 IllegalStateException(extractErrorMessage(errBody, response.code, "Gemini"))
             )
           }
-          val raw = response.body?.string().orEmpty()
-          val root = JSONObject(raw)
-          val arr = root.optJSONArray("models") ?: root.optJSONArray("data") ?: JSONArray()
+          val raw = response.body?.string().orEmpty().trim()
+          val (arr, nextPageRaw) =
+              if (raw.startsWith("[")) {
+                JSONArray(raw) to null
+              } else {
+                val root = JSONObject(raw)
+                val items = root.optJSONArray("models") ?: root.optJSONArray("data") ?: JSONArray()
+                val next =
+                    if (root.isNull("nextPageToken")) null
+                    else root.optString("nextPageToken", "").trim().takeIf { it.isNotEmpty() && it != "null" }
+                items to next
+              }
           for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val rawName =
@@ -274,9 +283,7 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
               }
             }
           }
-          nextToken =
-              if (root.isNull("nextPageToken")) null
-              else root.optString("nextPageToken", "").trim().takeIf { it.isNotEmpty() && it != "null" }
+          nextToken = nextPageRaw
         }
         pageToken = nextToken
         pageCount++

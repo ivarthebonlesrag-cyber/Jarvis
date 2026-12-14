@@ -298,11 +298,18 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
         return@launch
       }
 
-      // Persist key right away if user entered a new one so reload/test works seamlessly
-      if (enteredApiKey.isNotBlank() && repository.getProviderById(providerId) != null) {
-        val existing = repository.getProviderById(providerId)!!
-        repository.saveProvider(existing, enteredApiKey.trim())
-        refreshMaskedKeys()
+      // Persist key & endpoint right away if user entered them so reload/test works seamlessly
+      val existing = repository.getProviderById(providerId)
+      if (existing != null) {
+        val updatedEntity =
+            existing.copy(
+                baseUrl = baseUrl.trim(),
+                customHeaderName = customHeader.trim().ifBlank { existing.customHeaderName },
+            )
+        if (enteredApiKey.isNotBlank() || updatedEntity != existing) {
+          repository.saveProvider(updatedEntity, enteredApiKey.trim().takeIf { it.isNotEmpty() })
+          refreshMaskedKeys()
+        }
       }
 
       val result =
@@ -318,8 +325,8 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
           repository.updateProviderAvailableModels(providerId, list.map { it.id })
         }
         val msg =
-            if (list.isEmpty()) "Connected, but provider returned 0 generate models. Enter any model ID manually."
-            else "Loaded ${list.size} models. Pick any model below or enter a custom ID."
+            if (list.isEmpty()) "Connected, but provider returned 0 models. Enter any model ID manually."
+            else "Loaded ${list.size} live models from API. Tap any model below or enter any custom ID."
         _providerModelLoads.value =
             _providerModelLoads.value +
                 (providerId to ModelLoadUiState(isLoading = false, models = list, statusMessage = msg, isError = false))
@@ -383,6 +390,22 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
           )
 
       val result = aiGateway.testConnectionDirect(tempEntity, effectiveKey)
+      if (result is ProviderHealthResult.Healthy) {
+        val existing = repository.getProviderById(providerId)
+        if (existing != null) {
+          repository.saveProvider(
+              existing.copy(
+                  baseUrl = baseUrl.trim(),
+                  defaultModel = model.trim(),
+                  customHeaderName = customHeader.trim().ifBlank { existing.customHeaderName },
+                  isDefault = true,
+              ),
+              enteredApiKey.trim().takeIf { it.isNotEmpty() },
+          )
+          repository.updateProviderModel(providerId, model.trim())
+          refreshMaskedKeys()
+        }
+      }
       val msg =
           when (result) {
             is ProviderHealthResult.Healthy ->
