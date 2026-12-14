@@ -1,12 +1,14 @@
 package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import org.junit.Rule
@@ -67,24 +69,46 @@ class KaldaUiRobolectricTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithText("Nav Event (1)").assertIsDisplayed()
 
-    // Navigate to API & Models (Load -> Pick -> Test) screen
+    // Navigate to API & Models screen: check endpoint location, Customise button (save without test), and Add Custom API
     composeRule.onNodeWithTag("nav_marketplace").performClick()
     composeRule.waitForIdle()
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("api_endpoint_info"))
+    composeRule.onNodeWithTag("api_endpoint_info").assertIsDisplayed()
+    composeRule.onNodeWithTag("customise_api_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("save_key_no_test_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("load_models_button"))
     composeRule.onNodeWithTag("load_models_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("provider_model_input"))
     composeRule.onNodeWithTag("provider_model_input").assertIsDisplayed()
     composeRule.onNodeWithTag("save_provider_button").assertIsDisplayed()
     composeRule.onNodeWithTag("test_model_button").assertIsDisplayed()
 
+    // Open Customise panel on active provider and save custom instructions without running Test
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("customise_api_button"))
+    composeRule.onNodeWithTag("customise_api_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("api_customise_panel"))
+    composeRule.onNodeWithTag("api_customise_panel").assertIsDisplayed()
+    composeRule.onNodeWithTag("custom_system_prompt_input").performScrollTo().performTextInput("Always use YouTube")
+    composeRule.onNodeWithTag("save_customise_button").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("custom_save_status").performScrollTo().assertIsDisplayed()
+
     // Create a custom unrestricted provider and enter a custom model ID
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("add_provider_button"))
     composeRule.onNodeWithTag("add_provider_button").performClick()
     composeRule.waitForIdle()
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("dialog_provider_name"))
     composeRule.onNodeWithTag("dialog_provider_name").performTextInput("Custom Test LLM")
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("provider_model_input"))
     composeRule.onNodeWithTag("provider_model_input").performTextClearance()
     composeRule.onNodeWithTag("provider_model_input").performTextInput("my-unrestricted-model")
-    composeRule.onNodeWithTag("save_provider_button").performScrollTo().performClick()
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("save_provider_button"))
+    composeRule.onNodeWithTag("save_provider_button").performClick()
     composeRule.waitUntil(timeoutMillis = 5_000) {
       composeRule.onAllNodesWithText("Custom Test LLM").fetchSemanticsNodes().isNotEmpty()
     }
+    composeRule.onNodeWithTag("marketplace_list").performScrollToNode(hasTestTag("add_provider_button"))
     composeRule.onNodeWithText("Custom Test LLM").assertIsDisplayed()
 
     // Navigate to History

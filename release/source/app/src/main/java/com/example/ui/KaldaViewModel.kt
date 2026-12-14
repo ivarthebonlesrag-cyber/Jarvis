@@ -67,7 +67,10 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
       KaldaRepository(db.conversationDao(), db.taskDao(), db.aiProviderDao(), vault)
   private val prefsRepo = UserPreferencesRepository(appContext)
   private val aiGateway = AiProviderGateway(repository)
-  private val taskEngine = AutonomousTaskEngine(appContext, repository, aiGateway)
+  private val taskEngine =
+      AutonomousTaskEngine(appContext, repository, aiGateway) {
+        userPreferences.value.customSystemPrompt
+      }
   private val voiceController = VoiceController(appContext)
 
   val userPreferences: StateFlow<UserPreferences> =
@@ -513,6 +516,13 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setAutoFallbackEnabled(enabled: Boolean) {
     viewModelScope.launch { prefsRepo.setAutoFallbackEnabled(enabled) }
+  }
+
+  fun setCustomSystemPrompt(prompt: String) {
+    viewModelScope.launch {
+      prefsRepo.setCustomSystemPrompt(prompt)
+      _statusBanner.value = "Saved API & assistant customisation."
+    }
   }
 
   fun toggleOverlayService(): Boolean {

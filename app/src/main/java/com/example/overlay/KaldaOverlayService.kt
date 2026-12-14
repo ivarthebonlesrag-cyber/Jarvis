@@ -64,11 +64,21 @@ class KaldaOverlayService : Service() {
   companion object {
     const val ACTION_START = "com.kalda.ai.action.START_OVERLAY"
     const val ACTION_STOP = "com.kalda.ai.action.STOP_OVERLAY"
+    const val ACTION_OPEN_PANEL = "com.kalda.ai.action.OPEN_PANEL"
     private const val CHANNEL_ID = "kalda_overlay_channel"
     private const val NOTIFICATION_ID = 4201
 
     fun start(context: Context) {
       val intent = Intent(context, KaldaOverlayService::class.java).setAction(ACTION_START)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.startForegroundService(intent)
+      } else {
+        context.startService(intent)
+      }
+    }
+
+    fun openPanel(context: Context) {
+      val intent = Intent(context, KaldaOverlayService::class.java).setAction(ACTION_OPEN_PANEL)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         context.startForegroundService(intent)
       } else {
@@ -88,11 +98,13 @@ class KaldaOverlayService : Service() {
   private var bubbleParams: WindowManager.LayoutParams? = null
   private var panelParams: WindowManager.LayoutParams? = null
   private var isPanelExpanded = false
+  private var pendingAutoExpand = false
   private var snapToEdge = true
   private var bubbleSizePx = 140
   private var repository: KaldaRepository? = null
   private var prefsRepo: UserPreferencesRepository? = null
   private var taskEngine: AutonomousTaskEngine? = null
+  @Volatile private var latestCustomPrompt: String = ""
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -122,16 +134,21 @@ class KaldaOverlayService : Service() {
         )
     repository = repo
     prefsRepo = UserPreferencesRepository(this)
-    taskEngine = AutonomousTaskEngine(this, repo)
+    taskEngine = AutonomousTaskEngine(this, repo) { latestCustomPrompt }
 
     windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     serviceScope.launch {
       repo.ensureSeededDefaults()
       val prefs = prefsRepo?.preferences?.first()
+      latestCustomPrompt = prefs?.customSystemPrompt.orEmpty()
       snapToEdge = prefs?.overlaySnapToEdge ?: true
       bubbleSizePx = dpToPx(prefs?.overlayBubbleSizeDp ?: 56)
       attachOverlayBubble(prefs?.overlayOpacity ?: 0.94f)
       OverlayRuntimeState.setRunning(true, "Floating assistant active")
+      if (pendingAutoExpand && !isPanelExpanded) {
+        pendingAutoExpand = false
+        showExpandedPanel()
+      }
     }
   }
 
@@ -144,6 +161,13 @@ class KaldaOverlayService : Service() {
       OverlayRuntimeState.setRunning(false, "Overlay permission denied.")
       stopSelf()
       return START_NOT_STICKY
+    }
+    if (intent?.action == ACTION_OPEN_PANEL) {
+      if (bubbleView == null) {
+        pendingAutoExpand = true
+      } else if (!isPanelExpanded) {
+        showExpandedPanel()
+      }
     }
     return START_STICKY
   }
@@ -322,6 +346,7 @@ class KaldaOverlayService : Service() {
             .apply {
               gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
               y = (sh * 0.12f).toInt().coerceAtLeast(dpToPx(44))
+              softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             }
 
     val container =
@@ -457,6 +482,7 @@ class KaldaOverlayService : Service() {
       if (cmd.isEmpty()) return
       serviceScope.launch {
         val prefs = prefsRepo?.preferences?.first()
+        latestCustomPrompt = prefs?.customSystemPrompt.orEmpty()
         val convId = prefs?.activeConversationId ?: "default_session"
         val repo = repository ?: return@launch
         repo.appendMessage(convId, role = "user", content = cmd)
@@ -468,6 +494,11 @@ class KaldaOverlayService : Service() {
                 command = cmd,
                 conversationId = convId,
                 allowFallback = prefs?.autoFallbackEnabled ?: true,
+                onStreamingReply = { stepUpdate ->
+                  serviceScope.launch {
+                    renderFeedMessages(recent + ("assistant" to stepUpdate))
+                  }
+                },
             )
         if (outcome != null) {
           val role = if (outcome.status == "FAILED") "error" else "assistant"

@@ -7,38 +7,63 @@ import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import com.example.MainActivity
+import com.example.overlay.KaldaOverlayService
 import com.example.security.UrlAndHostValidator
 import com.example.security.UrlValidationResult
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPerformer {
 
   companion object {
-    private const val MAX_TREE_DEPTH = 14
-    private const val MAX_NODE_COUNT = 160
-    private const val EVENT_DEBOUNCE_MS = 180L
+    private const val MAX_TREE_DEPTH = 30
+    private const val MAX_NODE_COUNT = 220
+    private const val EVENT_DEBOUNCE_MS = 160L
+    private const val VOLUME_CHORD_WINDOW_MS = 380L
+    private const val VOLUME_CHORD_COOLDOWN_MS = 750L
 
     private val KNOWN_APP_PACKAGES =
         mapOf(
             "chrome" to "com.android.chrome",
             "google chrome" to "com.android.chrome",
+            "browser" to "com.android.chrome",
+            "google" to "com.google.android.googlequicksearchbox",
+            "google app" to "com.google.android.googlequicksearchbox",
+            "google search" to "com.google.android.googlequicksearchbox",
             "youtube" to "com.google.android.youtube",
+            "youtube music" to "com.google.android.apps.youtube.music",
+            "spotify" to "com.spotify.music",
             "settings" to "com.android.settings",
             "android settings" to "com.android.settings",
             "play store" to "com.android.vending",
             "gmail" to "com.google.android.gm",
             "maps" to "com.google.android.apps.maps",
+            "google maps" to "com.google.android.apps.maps",
+            "messages" to "com.google.android.apps.messaging",
+            "camera" to "com.android.camera2",
+            "clock" to "com.google.android.deskclock",
+            "calendar" to "com.google.android.calendar",
         )
   }
 
   private val lastRefreshMs = AtomicLong(0L)
+  @Volatile private var volUpPressed = false
+  @Volatile private var volDownPressed = false
+  @Volatile private var lastVolUpDownMs = 0L
+  @Volatile private var lastVolDownDownMs = 0L
+  @Volatile private var lastChordTriggerMs = 0L
 
   override fun onServiceConnected() {
     super.onServiceConnected()
@@ -58,13 +83,81 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
     }
   }
 
+  override fun onKeyEvent(event: KeyEvent?): Boolean {
+    if (event == null) return super.onKeyEvent(event)
+    val code = event.keyCode
+    if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) {
+      return super.onKeyEvent(event)
+    }
+
+    val now = System.currentTimeMillis()
+    when (event.action) {
+      KeyEvent.ACTION_DOWN -> {
+        if (code == KeyEvent.KEYCODE_VOLUME_UP) {
+          volUpPressed = true
+          lastVolUpDownMs = now
+        } else {
+          volDownPressed = true
+          lastVolDownDownMs = now
+        }
+        val bothDown = volUpPressed && volDownPressed
+        val tightChord =
+            kotlin.math.abs(lastVolUpDownMs - lastVolDownDownMs) <= VOLUME_CHORD_WINDOW_MS &&
+                lastVolUpDownMs > 0L &&
+                lastVolDownDownMs > 0L
+        if ((bothDown || tightChord) && now - lastChordTriggerMs > VOLUME_CHORD_COOLDOWN_MS) {
+          lastChordTriggerMs = now
+          summonAssistantBoard()
+          return true
+        }
+      }
+      KeyEvent.ACTION_UP -> {
+        if (code == KeyEvent.KEYCODE_VOLUME_UP) volUpPressed = false
+        else volDownPressed = false
+      }
+    }
+    return false
+  }
+
+  private fun summonAssistantBoard() {
+    if (Settings.canDrawOverlays(this)) {
+      KaldaOverlayService.openPanel(this)
+    } else {
+      val launch =
+          Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+          }
+      runCatching { startActivity(launch) }
+    }
+  }
+
   override fun onInterrupt() {
-    // System requested interruption; keep bridge clean without crashing
+    // Keep bridge clean without crashing
   }
 
   override fun onUnbind(intent: Intent?): Boolean {
     AccessibilityBridge.detachPerformer(this)
     return super.onUnbind(intent)
+  }
+
+  /**
+   * Resolves the real app window root underneath KALDA's own overlay panel so AI sees and acts
+   * on Chrome, YouTube, Google, or any active app even when the floating assistant board is open.
+   */
+  private fun findTargetWindowRoot(): AccessibilityNodeInfo? {
+    val active = rootInActiveWindow
+    if (active != null && active.packageName?.toString() != packageName) {
+      return active
+    }
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    val appWindow =
+        allWindows
+            .filter {
+              it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                  it.root?.packageName?.toString() != packageName
+            }
+            .maxByOrNull { it.layer }
+    return appWindow?.root ?: active
   }
 
   private fun refreshSnapshot(force: Boolean) {
@@ -73,7 +166,7 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
     if (!force && now - prev < EVENT_DEBOUNCE_MS) return
     lastRefreshMs.set(now)
 
-    val root = rootInActiveWindow
+    val root = findTargetWindowRoot()
     val snapshot =
         if (root == null) {
           AccessibilitySnapshot(
@@ -84,7 +177,7 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
               updatedAt = now,
           )
         } else {
-          val collected = ArrayList<ScreenNodeInfo>(32)
+          val collected = ArrayList<ScreenNodeInfo>(48)
           collectNodes(root, depth = 0, out = collected)
           AccessibilitySnapshot(
               isServiceConnected = true,
@@ -109,13 +202,15 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
     val text = node.text?.toString().orEmpty().trim()
     val desc = node.contentDescription?.toString().orEmpty().trim()
     val viewId = node.viewIdResourceName.orEmpty()
+    val visible = node.isVisibleToUser && rect.width() > 0 && rect.height() > 0
 
     if (
-        text.isNotEmpty() ||
-            desc.isNotEmpty() ||
-            node.isClickable ||
-            node.isEditable ||
-            node.isScrollable
+        visible &&
+            (text.isNotEmpty() ||
+                desc.isNotEmpty() ||
+                node.isClickable ||
+                node.isEditable ||
+                node.isScrollable)
     ) {
       out.add(
           ScreenNodeInfo(
@@ -142,25 +237,39 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
 
   override suspend fun clickElement(query: String): AccessibilityActionResult =
       withContext(Dispatchers.Main) {
-        val root = rootInActiveWindow
+        val root = findTargetWindowRoot()
             ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
-        val target = findMatchingNode(root, query) { it.isClickable || it.isFocusable || !it.text.isNullOrBlank() }
-            ?: return@withContext AccessibilityActionResult.Failed("Element '$query' not found on screen.")
+        val target =
+            findMatchingNode(root, query) {
+              it.isVisibleToUser && (it.isClickable || it.isFocusable || !it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank())
+            }
+                ?: return@withContext AccessibilityActionResult.Failed("Element '$query' not found on screen.")
+
         val clickableNode = findClickableAncestor(target) ?: target
         val ok = clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        refreshSnapshot(force = true)
         if (ok) {
-          AccessibilityActionResult.Success("Clicked '$query'.")
-        } else {
-          AccessibilityActionResult.Failed("System rejected click on '$query'.")
+          refreshSnapshot(force = true)
+          return@withContext AccessibilityActionResult.Success("Clicked '$query'.")
         }
+
+        // Coordinate tap fallback for WebViews / Chrome links / RecyclerView custom rows
+        val rect = Rect()
+        clickableNode.getBoundsInScreen(rect)
+        if (rect.width() > 0 && rect.height() > 0) {
+          val tapped = tapAtCoordinates(rect.exactCenterX(), rect.exactCenterY())
+          refreshSnapshot(force = true)
+          if (tapped) {
+            return@withContext AccessibilityActionResult.Success("Tapped '$query' by screen bounds.")
+          }
+        }
+        AccessibilityActionResult.Failed("Could not click '$query'.")
       }
 
   override suspend fun longClickElement(query: String): AccessibilityActionResult =
       withContext(Dispatchers.Main) {
-        val root = rootInActiveWindow
+        val root = findTargetWindowRoot()
             ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
-        val target = findMatchingNode(root, query) { true }
+        val target = findMatchingNode(root, query) { it.isVisibleToUser }
             ?: return@withContext AccessibilityActionResult.Failed("Element '$query' not found.")
         val longClickable = findAncestor(target) { it.isLongClickable } ?: target
         val ok = longClickable.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
@@ -171,34 +280,61 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
 
   override suspend fun inputText(targetQuery: String, text: String): AccessibilityActionResult =
       withContext(Dispatchers.Main) {
-        val root = rootInActiveWindow
+        var root = findTargetWindowRoot()
             ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
-        val editableNode =
-            (if (targetQuery.isNotBlank()) findMatchingNode(root, targetQuery) { it.isEditable }
+
+        var editableNode =
+            (if (targetQuery.isNotBlank()) findMatchingNode(root, targetQuery) { it.isEditable && it.isVisibleToUser }
             else null)
-                ?: findFirstNode(root) { it.isEditable && it.isFocused }
-                ?: findFirstNode(root) { it.isEditable }
+                ?: findFirstNode(root) { it.isEditable && it.isFocused && it.isVisibleToUser }
+                ?: findFirstNode(root) { it.isEditable && it.isVisibleToUser }
+
+        // Chrome/YouTube often hide the real EditText until the Search bar/button is clicked first
+        if (editableNode == null && targetQuery.isNotBlank()) {
+          val clickableField =
+              findMatchingNode(root, targetQuery) { it.isVisibleToUser && (it.isClickable || it.isFocusable) }
+                  ?: findMatchingNode(root, "search") { it.isVisibleToUser && it.isClickable }
+          if (clickableField != null) {
+            (findClickableAncestor(clickableField) ?: clickableField)
+                .performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            delay(350L)
+            root = findTargetWindowRoot() ?: root
+            editableNode =
+                findFirstNode(root) { it.isEditable && it.isFocused && it.isVisibleToUser }
+                    ?: findFirstNode(root) { it.isEditable && it.isVisibleToUser }
+          }
+        }
+
+        val field =
+            editableNode
                 ?: return@withContext AccessibilityActionResult.Failed("No editable text field found on screen.")
 
-        editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args =
             Bundle().apply {
               putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
-        val ok = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        refreshSnapshot(force = true)
-        if (ok) {
-          AccessibilityActionResult.Success("Entered text into ${targetQuery.ifBlank { "focused field" }}.")
-        } else {
-          AccessibilityActionResult.Failed("Could not set text on target field.")
+        val ok = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!ok) {
+          refreshSnapshot(force = true)
+          return@withContext AccessibilityActionResult.Failed("Could not set text on target field.")
         }
+
+        // Auto-submit IME Enter/Search action on Android 11+ (API 30+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          delay(120L)
+          field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+        refreshSnapshot(force = true)
+        AccessibilityActionResult.Success("Entered '${text.take(40)}' into ${targetQuery.ifBlank { "input field" }}.")
       }
 
   override suspend fun scroll(direction: String): AccessibilityActionResult =
       withContext(Dispatchers.Main) {
-        val root = rootInActiveWindow
+        val root = findTargetWindowRoot()
             ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
-        val scrollable = findFirstNode(root) { it.isScrollable }
+        val scrollable = findFirstNode(root) { it.isScrollable && it.isVisibleToUser }
         if (scrollable != null) {
           val action =
               if (direction == "up" || direction == "backward" || direction == "left") {
@@ -210,7 +346,6 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
           refreshSnapshot(force = true)
           if (ok) return@withContext AccessibilityActionResult.Success("Scrolled $direction.")
         }
-        // Fallback to real gesture swipe when container doesn't expose ACTION_SCROLL
         swipe(direction)
       }
 
@@ -243,28 +378,38 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
             }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val dispatched =
-            suspendCancellableCoroutine<Boolean> { cont ->
-              val started =
-                  dispatchGesture(
-                      gesture,
-                      object : GestureResultCallback() {
-                        override fun onCompleted(gestureDescription: GestureDescription?) {
-                          if (cont.isActive) cont.resume(true)
-                        }
-
-                        override fun onCancelled(gestureDescription: GestureDescription?) {
-                          if (cont.isActive) cont.resume(false)
-                        }
-                      },
-                      null,
-                  )
-              if (!started && cont.isActive) cont.resume(false)
-            }
+        val dispatched = dispatchGestureAwait(gesture)
         refreshSnapshot(force = true)
         if (dispatched) AccessibilityActionResult.Success("Swiped $direction.")
         else AccessibilityActionResult.Failed("Swipe gesture was cancelled or unsupported.")
       }
+
+  private suspend fun tapAtCoordinates(x: Float, y: Float): Boolean {
+    val path = Path().apply { moveTo(x, y) }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    return dispatchGestureAwait(gesture)
+  }
+
+  private suspend fun dispatchGestureAwait(gesture: GestureDescription): Boolean {
+    return suspendCancellableCoroutine { cont ->
+      val started =
+          dispatchGesture(
+              gesture,
+              object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                  if (cont.isActive) cont.resume(true)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                  if (cont.isActive) cont.resume(false)
+                }
+              },
+              null,
+          )
+      if (!started && cont.isActive) cont.resume(false)
+    }
+  }
 
   override suspend fun goBack(): AccessibilityActionResult =
       withContext(Dispatchers.Main) {
@@ -287,9 +432,7 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
         val normalized = appNameOrPackage.trim().lowercase()
         if (normalized == "settings" || normalized == "android settings" || normalized == "com.android.settings") {
           val settingsIntent =
-              Intent(android.provider.Settings.ACTION_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-              }
+              Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
           startActivity(settingsIntent)
           return@withContext AccessibilityActionResult.Success("Opened Android Settings.")
         }

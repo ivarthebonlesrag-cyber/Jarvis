@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -7,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -63,6 +64,8 @@ fun MarketplaceScreen(
     maskedKeys: Map<String, String>,
     testStatuses: Map<String, String>,
     modelLoadStates: Map<String, ModelLoadUiState>,
+    customSystemPrompt: String,
+    onSaveCustomPrompt: (String) -> Unit,
     onLoadModels: (providerId: String, type: String, baseUrl: String, enteredKey: String, customHeader: String) -> Unit,
     onTestConfig: (providerId: String, name: String, type: String, baseUrl: String, model: String, enteredKey: String, customHeader: String) -> Unit,
     onSaveProvider:
@@ -92,20 +95,25 @@ fun MarketplaceScreen(
 
   val activeKeyId = selectedEntity?.id ?: "new_custom"
   var nameInput by remember(activeKeyId) { mutableStateOf(selectedEntity?.name ?: "") }
+  var editableType by remember(activeKeyId) {
+    mutableStateOf(if (creatingNewCustom) "CUSTOM" else (selectedEntity?.providerType ?: "CUSTOM"))
+  }
   var baseUrlInput by remember(activeKeyId) {
     mutableStateOf(selectedEntity?.baseUrl ?: "https://api.openai.com/v1")
   }
   var modelInput by remember(activeKeyId) {
     mutableStateOf(selectedEntity?.defaultModel ?: "gpt-4o-mini")
   }
-  var customType by remember(creatingNewCustom) { mutableStateOf("CUSTOM") }
   var apiKeyInput by remember(activeKeyId) { mutableStateOf("") }
   var showKey by remember { mutableStateOf(false) }
+  var showCustomisePanel by remember(activeKeyId) { mutableStateOf(creatingNewCustom) }
   var customHeaderInput by remember(activeKeyId) {
     mutableStateOf(selectedEntity?.customHeaderName ?: "Authorization")
   }
+  var customPromptInput by remember(customSystemPrompt) { mutableStateOf(customSystemPrompt) }
   var modelSearch by remember(activeKeyId) { mutableStateOf("") }
   var validationError by remember(activeKeyId) { mutableStateOf<String?>(null) }
+  var customSaveMessage by remember(activeKeyId) { mutableStateOf<String?>(null) }
   var pendingSelectByName by remember { mutableStateOf<String?>(null) }
 
   LaunchedEffect(providers, pendingSelectByName) {
@@ -126,10 +134,33 @@ fun MarketplaceScreen(
     }
   }
 
-  val providerType = if (creatingNewCustom) customType else (selectedEntity?.providerType ?: "CUSTOM")
+  val providerType = editableType
   val loadState = modelLoadStates[activeKeyId] ?: ModelLoadUiState()
   val testStatus = testStatuses[activeKeyId]
   val masked = if (selectedEntity != null) maskedKeys[selectedEntity.id] ?: "Not configured" else "Not configured"
+
+  val resolvedChatEndpoint =
+      remember(providerType, baseUrlInput, modelInput) {
+        val cleanBase = baseUrlInput.trim().trimEnd('/')
+        val cleanModel = modelInput.trim().ifBlank { "{model}" }
+        when (providerType) {
+          "GEMINI" -> {
+            val v1Base = if (cleanBase.contains("/v1beta") || cleanBase.contains("/v1")) cleanBase else "$cleanBase/v1beta"
+            "$v1Base/models/$cleanModel:generateContent"
+          }
+          else -> "$cleanBase/chat/completions"
+        }
+      }
+
+  val resolvedAuthPreview =
+      when (providerType) {
+        "GEMINI" -> "${customHeaderInput.ifBlank { "x-goog-api-key" }}: <your-key>"
+        else -> {
+          val hdr = customHeaderInput.ifBlank { "Authorization" }
+          if (hdr.equals("Authorization", ignoreCase = true)) "Authorization: Bearer <your-key>"
+          else "$hdr: <your-key>"
+        }
+      }
 
   val loadedList: List<AiModelInfo> =
       if (loadState.models.isNotEmpty()) {
@@ -151,7 +182,7 @@ fun MarketplaceScreen(
       }
 
   LazyColumn(
-      modifier = modifier.fillMaxSize(),
+      modifier = modifier.fillMaxSize().testTag("marketplace_list"),
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
@@ -163,7 +194,7 @@ fun MarketplaceScreen(
       ) {
         Text(text = "API & Models", style = MaterialTheme.typography.headlineSmall)
         Text(
-            text = "1. Enter API key  ·  2. Load models  ·  3. Pick any model & test",
+            text = "Plug in any API key · Customise endpoint & instructions without testing · Load all models",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -198,7 +229,7 @@ fun MarketplaceScreen(
       }
     }
 
-    // Step 1 & 2: API Key, Endpoint & Load Models
+    // Step 1 & 2: API Key, Endpoint Routing Clarity, Customise Panel & Load Models
     item {
       KaldaSectionCard(modifier = Modifier.widthIn(max = 760.dp)) {
         Row(
@@ -235,42 +266,6 @@ fun MarketplaceScreen(
               singleLine = true,
               modifier = Modifier.fillMaxWidth().testTag("dialog_provider_name"),
           )
-          Row(
-              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            listOf(
-                    "CUSTOM" to "OpenAI Format",
-                    "GEMINI" to "Gemini Format",
-                    "OPENROUTER" to "OpenRouter Format",
-                )
-                .forEach { (typeKey, label) ->
-                  FilterChip(
-                      selected = customType == typeKey,
-                      onClick = {
-                        customType = typeKey
-                        when (typeKey) {
-                          "GEMINI" -> {
-                            baseUrlInput = "https://generativelanguage.googleapis.com/v1beta"
-                            customHeaderInput = "x-goog-api-key"
-                            if (modelInput == "gpt-4o-mini") modelInput = "gemini-2.5-flash"
-                          }
-                          "OPENROUTER" -> {
-                            baseUrlInput = "https://openrouter.ai/api/v1"
-                            customHeaderInput = "Authorization"
-                            if (modelInput == "gemini-2.5-flash") modelInput = "google/gemini-2.5-flash"
-                          }
-                          else -> {
-                            baseUrlInput = "https://api.openai.com/v1"
-                            customHeaderInput = "Authorization"
-                          }
-                        }
-                      },
-                      label = { Text(label) },
-                      modifier = Modifier.heightIn(min = 48.dp).testTag("custom_type_$typeKey"),
-                  )
-                }
-          }
         }
 
         OutlinedTextField(
@@ -297,21 +292,195 @@ fun MarketplaceScreen(
             modifier = Modifier.fillMaxWidth().testTag("provider_key_input"),
         )
 
-        OutlinedTextField(
-            value = baseUrlInput,
-            onValueChange = { baseUrlInput = it },
-            label = { Text("HTTPS Base URL") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("provider_url_input"),
-        )
+        // Clear endpoint & header location badge so API routing is always explicit
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, LocalKaldaColors.current.subtleBorder),
+            modifier = Modifier.fillMaxWidth().testTag("api_endpoint_info"),
+        ) {
+          Column(
+              modifier = Modifier.padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+                text = "API Request Location ($providerType)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "Endpoint: $resolvedChatEndpoint",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Auth Header: $resolvedAuthPreview",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
 
-        if (providerType == "CUSTOM") {
-          OutlinedTextField(
-              value = customHeaderInput,
-              onValueChange = { customHeaderInput = it },
-              label = { Text("Auth Header Name (default: Authorization)") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("provider_header_input"),
+        // Plug-in Actions Row: Customise + Save Key (No Test Required)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+              onClick = { showCustomisePanel = !showCustomisePanel },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("customise_api_button"),
+          ) {
+            Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(if (showCustomisePanel) "  Hide Customise" else "  Customise")
+          }
+          OutlinedButton(
+              onClick = {
+                val targetName = nameInput.ifBlank { selectedEntity?.name ?: "Custom Provider" }
+                val err =
+                    onSaveProvider(
+                        selectedEntity?.id,
+                        targetName,
+                        providerType,
+                        baseUrlInput,
+                        modelInput,
+                        apiKeyInput.takeIf { it.isNotBlank() },
+                        customHeaderInput,
+                        selectedEntity?.enabled ?: true,
+                        true,
+                        selectedEntity?.isFallback ?: false,
+                    )
+                validationError = err
+                if (err == null) {
+                  onSaveCustomPrompt(customPromptInput)
+                  customSaveMessage = "Saved API key & routing for $targetName (without running Test)."
+                  if (creatingNewCustom) pendingSelectByName = targetName
+                }
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_key_no_test_button"),
+          ) {
+            Text("Save Key (No Test)")
+          }
+        }
+
+        AnimatedVisibility(visible = showCustomisePanel || creatingNewCustom) {
+          Column(
+              modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("api_customise_panel"),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Text(
+                text = "Customise API Routing & Instructions",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Protocol Format",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              listOf(
+                      "GEMINI" to "Gemini Format",
+                      "OPENROUTER" to "OpenRouter Format",
+                      "CUSTOM" to "OpenAI Format",
+                  )
+                  .forEach { (typeKey, label) ->
+                    FilterChip(
+                        selected = editableType == typeKey,
+                        onClick = {
+                          editableType = typeKey
+                          when (typeKey) {
+                            "GEMINI" -> {
+                              if (creatingNewCustom || baseUrlInput.isBlank()) {
+                                baseUrlInput = "https://generativelanguage.googleapis.com/v1beta"
+                              }
+                              customHeaderInput = "x-goog-api-key"
+                              if (modelInput == "gpt-4o-mini") modelInput = "gemini-2.5-flash"
+                            }
+                            "OPENROUTER" -> {
+                              if (creatingNewCustom || baseUrlInput.isBlank()) {
+                                baseUrlInput = "https://openrouter.ai/api/v1"
+                              }
+                              customHeaderInput = "Authorization"
+                              if (modelInput == "gemini-2.5-flash") modelInput = "google/gemini-2.5-flash"
+                            }
+                            else -> {
+                              if (creatingNewCustom || baseUrlInput.isBlank()) {
+                                baseUrlInput = "https://api.openai.com/v1"
+                              }
+                              customHeaderInput = "Authorization"
+                            }
+                          }
+                        },
+                        label = { Text(label) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("custom_type_$typeKey"),
+                    )
+                  }
+            }
+
+            OutlinedTextField(
+                value = baseUrlInput,
+                onValueChange = { baseUrlInput = it },
+                label = { Text("HTTPS Base URL (Where API Connects)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("provider_url_input"),
+            )
+
+            OutlinedTextField(
+                value = customHeaderInput,
+                onValueChange = { customHeaderInput = it },
+                label = { Text("Auth Header Name (x-goog-api-key or Authorization)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("provider_header_input"),
+            )
+
+            OutlinedTextField(
+                value = customPromptInput,
+                onValueChange = { customPromptInput = it },
+                label = { Text("Custom AI Instructions (optional behavior / preferred apps)") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth().testTag("custom_system_prompt_input"),
+            )
+
+            Button(
+                onClick = {
+                  val targetName = nameInput.ifBlank { selectedEntity?.name ?: "Custom Provider" }
+                  val err =
+                      onSaveProvider(
+                          selectedEntity?.id,
+                          targetName,
+                          providerType,
+                          baseUrlInput,
+                          modelInput,
+                          apiKeyInput.takeIf { it.isNotBlank() },
+                          customHeaderInput,
+                          selectedEntity?.enabled ?: true,
+                          true,
+                          selectedEntity?.isFallback ?: false,
+                      )
+                  validationError = err
+                  if (err == null) {
+                    onSaveCustomPrompt(customPromptInput)
+                    customSaveMessage = "Saved custom endpoint, header & AI instructions (no Test needed)."
+                    if (creatingNewCustom) pendingSelectByName = targetName
+                  }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_customise_button"),
+            ) {
+              Text("Save Customisation (No Test)")
+            }
+          }
+        }
+
+        if (!customSaveMessage.isNullOrBlank()) {
+          Text(
+              text = customSaveMessage.orEmpty(),
+              style = MaterialTheme.typography.bodySmall,
+              color = LocalKaldaColors.current.success,
+              modifier = Modifier.testTag("custom_save_status"),
           )
         }
 
@@ -354,11 +523,11 @@ fun MarketplaceScreen(
       }
     }
 
-    // Step 3 & 4: Pick Any Model (Unrestricted) + Save & Test
+    // Step 3 & 4: Pick Any Model (Unrestricted) + Save & Optional Live Test
     item {
       KaldaSectionCard(modifier = Modifier.widthIn(max = 760.dp)) {
         Text(
-            text = "Model Choice & Live Test",
+            text = "Model Choice & Optional Test",
             style = MaterialTheme.typography.titleMedium,
         )
         OutlinedTextField(

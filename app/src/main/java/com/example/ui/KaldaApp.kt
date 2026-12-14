@@ -203,6 +203,8 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                   maskedKeys = maskedKeys,
                   testStatuses = testStatuses,
                   modelLoadStates = modelLoadStates,
+                  customSystemPrompt = prefs.customSystemPrompt,
+                  onSaveCustomPrompt = viewModel::setCustomSystemPrompt,
                   onLoadModels = viewModel::loadModelsLive,
                   onTestConfig = viewModel::testProviderConfigLive,
                   onSaveProvider = viewModel::saveProviderConfig,

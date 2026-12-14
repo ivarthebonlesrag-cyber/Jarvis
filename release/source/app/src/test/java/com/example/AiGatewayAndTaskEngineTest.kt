@@ -321,6 +321,17 @@ class AiGatewayAndTaskEngineTest {
     val runs = repository.taskRuns.first()
     assertTrue(runs.isNotEmpty())
 
+    // Verify "open google" direct launch works cleanly
+    val googleOutcome =
+        engine.executeUserCommand(
+            command = "open google",
+            conversationId = "default_session",
+            allowFallback = false,
+            performerOverride = fakePerformer,
+        )
+    assertEquals("COMPLETED", googleOutcome.status)
+    assertTrue(events.contains("openApp:google"))
+
     // Verify interrupted task recovery
     repository.saveTaskRun(
         TaskRunEntity(id = "orphan_1", command = "Orphan", status = "EXECUTING")
@@ -328,4 +339,144 @@ class AiGatewayAndTaskEngineTest {
     val recovered = repository.recoverInterruptedTasks()
     assertEquals(1, recovered)
   }
+
+  @Test
+  fun `multi-step AI observe-act loop parses fenced JSON, injects custom instructions, opens app, reads screen, and clicks latest song`() =
+      runTest {
+        repository.ensureSeededDefaults()
+        repository.saveProvider(
+            AiProviderEntity(
+                id = "gemini_official",
+                name = "Google Gemini",
+                providerType = "GEMINI",
+                baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+                defaultModel = "gemini-2.5-flash",
+                availableModelsCsv = "gemini-2.5-flash",
+                enabled = true,
+                isDefault = true,
+                isFallback = false,
+                customHeaderName = "x-goog-api-key",
+            ),
+            newApiKey = "test-gemini-key-loop",
+        )
+
+        var aiTurnCounter = 0
+        var sawCustomInstruction = false
+        var sawScreenNodeInTurn2 = false
+        val mockHttp =
+            OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                  val req = chain.request()
+                  val bodyStr =
+                      req.body?.let { body ->
+                        val buffer = okio.Buffer()
+                        body.writeTo(buffer)
+                        buffer.readUtf8()
+                      }.orEmpty()
+                  if (bodyStr.contains("Prefer YouTube Music over browser")) {
+                    sawCustomInstruction = true
+                  }
+                  aiTurnCounter++
+                  val replyPayload =
+                      if (aiTurnCounter == 1) {
+                        """```json
+{"done":false,"reply":"Opening Chrome to search the latest song","actions":[{"tool":"open_app","target":"chrome"}]}
+```"""
+                      } else {
+                        if (bodyStr.contains("Latest Song - Artist Official")) {
+                          sawScreenNodeInTurn2 = true
+                        }
+                        """{"done":true,"reply":"Playing Latest Song - Artist Official","actions":[{"tool":"click_element","target":"Latest Song - Artist Official"}]}"""
+                      }
+                  val escaped = org.json.JSONObject.quote(replyPayload)
+                  val responseJson =
+                      """{"candidates":[{"content":{"parts":[{"text":$escaped}]}}]}"""
+                  Response.Builder()
+                      .request(req)
+                      .protocol(Protocol.HTTP_1_1)
+                      .code(200)
+                      .message("OK")
+                      .body(responseJson.toResponseBody("application/json".toMediaType()))
+                      .build()
+                }
+                .build()
+
+        val events = mutableListOf<String>()
+        val fakePerformer =
+            object : AccessibilityActionPerformer {
+              override suspend fun clickElement(query: String): AccessibilityActionResult {
+                events.add("click:$query")
+                return AccessibilityActionResult.Success("Clicked $query")
+              }
+
+              override suspend fun longClickElement(query: String) =
+                  AccessibilityActionResult.Success("LongClick")
+
+              override suspend fun inputText(targetQuery: String, text: String) =
+                  AccessibilityActionResult.Success("Input")
+
+              override suspend fun scroll(direction: String) =
+                  AccessibilityActionResult.Success("Scroll")
+
+              override suspend fun swipe(direction: String) =
+                  AccessibilityActionResult.Success("Swipe")
+
+              override suspend fun goBack() = AccessibilityActionResult.Success("Back")
+
+              override suspend fun goHome() = AccessibilityActionResult.Success("Home")
+
+              override suspend fun openApp(appNameOrPackage: String): AccessibilityActionResult {
+                events.add("openApp:$appNameOrPackage")
+                return AccessibilityActionResult.Success("Launched $appNameOrPackage")
+              }
+
+              override suspend fun openUrl(httpsUrl: String) =
+                  AccessibilityActionResult.Success("OpenUrl")
+
+              override suspend fun readScreen(): AccessibilitySnapshot {
+                events.add("readScreen")
+                return AccessibilitySnapshot(
+                    isServiceConnected = true,
+                    activePackage = "com.android.chrome",
+                    nodes =
+                        listOf(
+                            ScreenNodeInfo(
+                                id = "song_1",
+                                className = "TextView",
+                                text = "Latest Song - Artist Official",
+                                contentDescription = "",
+                                clickable = true,
+                                longClickable = false,
+                                editable = false,
+                                scrollable = false,
+                                checkable = false,
+                                checked = false,
+                                boundsSummary = "0,100,720,240",
+                            )
+                        ),
+                )
+              }
+            }
+
+        val gateway = AiProviderGateway(repository, httpClient = mockHttp)
+        val engine =
+            AutonomousTaskEngine(context, repository, gateway) {
+              "Prefer YouTube Music over browser"
+            }
+
+        val outcome =
+            engine.executeUserCommand(
+                command = "open chrome and open latest one artist song",
+                conversationId = "default_session",
+                allowFallback = false,
+                performerOverride = fakePerformer,
+            )
+
+        assertEquals("COMPLETED", outcome.status)
+        assertEquals(2, aiTurnCounter)
+        assertTrue(sawCustomInstruction)
+        assertTrue(sawScreenNodeInTurn2)
+        assertTrue(events.contains("openApp:chrome"))
+        assertTrue(events.contains("click:Latest Song - Artist Official"))
+      }
 }

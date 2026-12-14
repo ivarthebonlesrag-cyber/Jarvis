@@ -200,7 +200,7 @@ fun PermissionsScreen(
         PermissionActionCard(
             title = "Accessibility Service",
             explanation =
-                "Required to observe active app UI nodes and execute clicks, text input, scrolling, and Back navigation.",
+                "Required to see active app screens (Chrome, Google, YouTube), click/type/scroll, and summon KALDA anywhere when pressing Volume Up + Volume Down together.",
             granted = permissions.accessibilityReady,
             buttonLabel = "Open Accessibility Settings",
             buttonTag = "perm_accessibility_btn",
@@ -345,6 +345,11 @@ fun OverlaySettingsScreen(
           ) {
             Text(if (overlayRunning) "Stop Floating Overlay" else "Start Floating Overlay")
           }
+          Text(
+              text = "Shortcut: With Accessibility Service enabled, press Volume Up + Volume Down at the same time anywhere on your phone to bring KALDA onto your screen.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         }
 
         KaldaSectionCard {

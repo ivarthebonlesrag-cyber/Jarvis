@@ -26,6 +26,7 @@ data class UserPreferences(
     val voiceTtsEnabled: Boolean = false,
     val autoFallbackEnabled: Boolean = true,
     val activeConversationId: String = "default_session",
+    val customSystemPrompt: String = "",
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -38,6 +39,7 @@ class UserPreferencesRepository(private val context: Context) {
     val VOICE_TTS_ENABLED = booleanPreferencesKey("voice_tts_enabled")
     val AUTO_FALLBACK_ENABLED = booleanPreferencesKey("auto_fallback_enabled")
     val ACTIVE_CONVERSATION_ID = stringPreferencesKey("active_conversation_id")
+    val CUSTOM_SYSTEM_PROMPT = stringPreferencesKey("custom_system_prompt")
   }
 
   val preferences: Flow<UserPreferences> =
@@ -58,6 +60,7 @@ class UserPreferencesRepository(private val context: Context) {
                 voiceTtsEnabled = prefs[Keys.VOICE_TTS_ENABLED] ?: false,
                 autoFallbackEnabled = prefs[Keys.AUTO_FALLBACK_ENABLED] ?: true,
                 activeConversationId = prefs[Keys.ACTIVE_CONVERSATION_ID] ?: "default_session",
+                customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: "",
             )
           }
 
@@ -87,5 +90,9 @@ class UserPreferencesRepository(private val context: Context) {
 
   suspend fun setActiveConversationId(id: String) {
     context.settingsDataStore.edit { it[Keys.ACTIVE_CONVERSATION_ID] = id }
+  }
+
+  suspend fun setCustomSystemPrompt(prompt: String) {
+    context.settingsDataStore.edit { it[Keys.CUSTOM_SYSTEM_PROMPT] = prompt.trim() }
   }
 }
