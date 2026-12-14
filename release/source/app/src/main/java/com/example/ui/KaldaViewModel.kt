@@ -51,6 +51,13 @@ data class PlaygroundState(
     val lastAccessibilityLog: String = "Ready for interactive accessibility verification.",
 )
 
+data class ModelLoadUiState(
+    val isLoading: Boolean = false,
+    val models: List<AiModelInfo> = emptyList(),
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
+)
+
 class KaldaViewModel(application: Application) : AndroidViewModel(application) {
 
   private val appContext: Context = application.applicationContext
@@ -112,8 +119,8 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
   private val _providerTestStatus = MutableStateFlow<Map<String, String>>(emptyMap())
   val providerTestStatus: StateFlow<Map<String, String>> = _providerTestStatus.asStateFlow()
 
-  private val _remoteModels = MutableStateFlow<Map<String, List<AiModelInfo>>>(emptyMap())
-  val remoteModels: StateFlow<Map<String, List<AiModelInfo>>> = _remoteModels.asStateFlow()
+  private val _providerModelLoads = MutableStateFlow<Map<String, ModelLoadUiState>>(emptyMap())
+  val providerModelLoads: StateFlow<Map<String, ModelLoadUiState>> = _providerModelLoads.asStateFlow()
 
   private val _streamingDraft = MutableStateFlow<String?>(null)
   val streamingDraft: StateFlow<String?> = _streamingDraft.asStateFlow()
@@ -242,6 +249,150 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun selectProviderAndModel(providerId: String, modelId: String) {
+    viewModelScope.launch {
+      repository.updateProviderModel(providerId, modelId)
+      repository.setDefaultProvider(providerId)
+      _statusBanner.value = "Active model: $modelId"
+    }
+  }
+
+  /**
+   * Load-System: User enters API key (or uses saved encrypted key), clicks "Load Models",
+   * fetches real models from Gemini / OpenRouter / Custom endpoint, and populates unrestricted choices.
+   */
+  fun loadModelsLive(
+      providerId: String,
+      providerType: String,
+      baseUrl: String,
+      enteredApiKey: String,
+      customHeader: String,
+  ) {
+    when (val check = UrlAndHostValidator.validateHttpsEndpoint(baseUrl.trim())) {
+      is UrlValidationResult.Invalid -> {
+        _providerModelLoads.value =
+            _providerModelLoads.value +
+                (providerId to ModelLoadUiState(isLoading = false, statusMessage = check.reason, isError = true))
+        return
+      }
+      is UrlValidationResult.Valid -> Unit
+    }
+
+    viewModelScope.launch {
+      _providerModelLoads.value =
+          _providerModelLoads.value +
+              (providerId to ModelLoadUiState(isLoading = true, statusMessage = "Loading models from API..."))
+
+      val effectiveKey =
+          enteredApiKey.trim().ifEmpty { repository.getApiKey(providerId).orEmpty() }
+
+      if (effectiveKey.isBlank() && providerType == "GEMINI") {
+        _providerModelLoads.value =
+            _providerModelLoads.value +
+                (providerId to
+                    ModelLoadUiState(
+                        isLoading = false,
+                        statusMessage = "Enter your Gemini API key first to load available models.",
+                        isError = true,
+                    ))
+        return@launch
+      }
+
+      // Persist key right away if user entered a new one so reload/test works seamlessly
+      if (enteredApiKey.isNotBlank() && repository.getProviderById(providerId) != null) {
+        val existing = repository.getProviderById(providerId)!!
+        repository.saveProvider(existing, enteredApiKey.trim())
+        refreshMaskedKeys()
+      }
+
+      val result =
+          aiGateway.loadModelsForConfig(
+              providerType = providerType,
+              baseUrl = baseUrl.trim(),
+              apiKey = effectiveKey,
+              customHeaderName = customHeader,
+          )
+
+      result.onSuccess { list ->
+        if (repository.getProviderById(providerId) != null && list.isNotEmpty()) {
+          repository.updateProviderAvailableModels(providerId, list.map { it.id })
+        }
+        val msg =
+            if (list.isEmpty()) "Connected, but provider returned 0 generate models. Enter any model ID manually."
+            else "Loaded ${list.size} models. Pick any model below or enter a custom ID."
+        _providerModelLoads.value =
+            _providerModelLoads.value +
+                (providerId to ModelLoadUiState(isLoading = false, models = list, statusMessage = msg, isError = false))
+      }
+      result.onFailure { err ->
+        _providerModelLoads.value =
+            _providerModelLoads.value +
+                (providerId to
+                    ModelLoadUiState(
+                        isLoading = false,
+                        statusMessage = err.localizedMessage ?: "Failed to load models from endpoint.",
+                        isError = true,
+                    ))
+      }
+    }
+  }
+
+  /**
+   * Direct Save + Test in one flow: tests live completion using the entered or stored key and picked model.
+   */
+  fun testProviderConfigLive(
+      providerId: String,
+      name: String,
+      providerType: String,
+      baseUrl: String,
+      model: String,
+      enteredApiKey: String,
+      customHeader: String,
+  ) {
+    when (val check = UrlAndHostValidator.validateHttpsEndpoint(baseUrl.trim())) {
+      is UrlValidationResult.Invalid -> {
+        _providerTestStatus.value = _providerTestStatus.value + (providerId to "Invalid URL: ${check.reason}")
+        return
+      }
+      is UrlValidationResult.Valid -> Unit
+    }
+    if (model.isBlank()) {
+      _providerTestStatus.value = _providerTestStatus.value + (providerId to "Pick or enter a model ID first.")
+      return
+    }
+
+    viewModelScope.launch {
+      _providerTestStatus.value =
+          _providerTestStatus.value + (providerId to "Testing $model...")
+
+      val effectiveKey =
+          enteredApiKey.trim().ifEmpty { repository.getApiKey(providerId).orEmpty() }
+
+      val tempEntity =
+          AiProviderEntity(
+              id = providerId,
+              name = name.ifBlank { providerType },
+              providerType = providerType,
+              baseUrl = baseUrl.trim(),
+              defaultModel = model.trim(),
+              availableModelsCsv = model.trim(),
+              enabled = true,
+              isDefault = false,
+              isFallback = false,
+              customHeaderName = customHeader.trim().ifBlank { "Authorization" },
+          )
+
+      val result = aiGateway.testConnectionDirect(tempEntity, effectiveKey)
+      val msg =
+          when (result) {
+            is ProviderHealthResult.Healthy ->
+                "Connected (${result.latencyMs}ms · ${result.model}): ${result.message}"
+            is ProviderHealthResult.Unhealthy -> "Test failed: ${result.message}"
+          }
+      _providerTestStatus.value = _providerTestStatus.value + (providerId to msg)
+    }
+  }
+
   fun saveProviderConfig(
       existingId: String?,
       name: String,
@@ -267,8 +418,11 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
     val id = existingId ?: "custom_${UUID.randomUUID().toString().take(8)}"
     viewModelScope.launch {
       val existing = repository.getProviderById(id)
+      val loadedModels = _providerModelLoads.value[id]?.models?.map { it.id }.orEmpty()
       val modelsList =
-          ((existing?.availableModelsCsv.orEmpty().split(",").map { it.trim() }) + cleanModel)
+          (listOf(cleanModel) +
+                  loadedModels +
+                  existing?.availableModelsCsv.orEmpty().split(",").map { it.trim() })
               .filter { it.isNotEmpty() }
               .distinct()
               .joinToString(",")
@@ -289,7 +443,7 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
           newApiKey = apiKeyInput?.takeIf { it.isNotBlank() },
       )
       refreshMaskedKeys()
-      _statusBanner.value = "Saved configuration for $cleanName."
+      _statusBanner.value = "Saved $cleanName ($cleanModel)."
     }
     return null
   }
@@ -310,34 +464,6 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repository.deleteProvider(id)
       refreshMaskedKeys()
-    }
-  }
-
-  fun testProviderConnection(providerId: String) {
-    viewModelScope.launch {
-      _providerTestStatus.value =
-          _providerTestStatus.value + (providerId to "Testing live connection...")
-      val result = aiGateway.testProviderConnection(providerId)
-      val msg =
-          when (result) {
-            is ProviderHealthResult.Healthy ->
-                "Connected (${result.latencyMs}ms · ${result.model}): ${result.message}"
-            is ProviderHealthResult.Unhealthy -> "Connection failed: ${result.message}"
-          }
-      _providerTestStatus.value = _providerTestStatus.value + (providerId to msg)
-    }
-  }
-
-  fun fetchProviderModels(providerId: String) {
-    viewModelScope.launch {
-      val result = aiGateway.fetchRemoteModels(providerId)
-      result.onSuccess { list ->
-        _remoteModels.value = _remoteModels.value + (providerId to list)
-        _statusBanner.value = "Loaded ${list.size} models."
-      }
-      result.onFailure { err ->
-        _statusBanner.value = "Could not load models: ${err.localizedMessage ?: "error"}"
-      }
     }
   }
 
@@ -368,7 +494,7 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
   fun toggleOverlayService(): Boolean {
     refreshPermissions()
     if (!permissions.value.overlayGranted) {
-      _statusBanner.value = "Grant 'Display over other apps' permission before starting overlay."
+      _statusBanner.value = "Grant 'Display over other apps' permission to launch the floating assistant."
       return false
     }
     if (overlayRunning.value) {
@@ -379,7 +505,6 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
     return true
   }
 
-  // Controlled Accessibility Playground interactions (verified via real AccessibilityActionPerformer contract)
   fun onPlaygroundButtonTap() {
     val prev = _playgroundState.value
     _playgroundState.value =

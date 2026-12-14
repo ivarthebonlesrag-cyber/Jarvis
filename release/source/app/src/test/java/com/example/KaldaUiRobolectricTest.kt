@@ -2,9 +2,12 @@ package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import org.junit.Rule
 import org.junit.Test
@@ -19,14 +22,26 @@ class KaldaUiRobolectricTest {
   @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
 
   @Test
-  fun `compact 720x1600 layout renders bottom navigation and all primary tabs`() {
+  fun `compact 720x1600 layout renders assistant-first flow, model picker, load-pick-test APIs, and settings`() {
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("bottom_nav_bar").assertIsDisplayed()
-    composeRule.onNodeWithText("System Readiness").assertIsDisplayed()
+    composeRule.onNodeWithTag("assistant_model_selector").assertIsDisplayed()
+    composeRule.onNodeWithTag("assistant_overlay_toggle").assertIsDisplayed()
+    composeRule.onNodeWithText("KALDA AI").assertIsDisplayed()
 
-    // Navigate to Assistant and verify Accessibility Test Lab controls
-    composeRule.onNodeWithTag("nav_assistant").performClick()
+    // Open Quick Model Picker sheet, search & pick gemini-2.5-pro, verify pill updates
+    composeRule.onNodeWithTag("assistant_model_selector").performClick()
     composeRule.waitForIdle()
+    composeRule.onNodeWithTag("quick_model_picker_sheet").assertIsDisplayed()
+    composeRule.onNodeWithTag("quick_model_search").performTextInput("2.5-pro")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("gemini-2.5-pro").performClick()
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.onAllNodesWithText("gemini-2.5-pro").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeRule.onNodeWithText("gemini-2.5-pro").assertIsDisplayed()
+
+    // Toggle Accessibility Test Lab and verify interactive accessibility controls
     composeRule.onNodeWithTag("assistant_tab_lab").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("test_playground_button").performClick()
@@ -41,14 +56,24 @@ class KaldaUiRobolectricTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithText("Nav Event (1)").assertIsDisplayed()
 
-    // Navigate to API Marketplace and open Add Custom Provider dialog
+    // Navigate to API & Models (Load -> Pick -> Test) screen
     composeRule.onNodeWithTag("nav_marketplace").performClick()
     composeRule.waitForIdle()
+    composeRule.onNodeWithTag("load_models_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("provider_model_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("save_provider_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("test_model_button").assertIsDisplayed()
+
+    // Create a custom unrestricted provider and enter a custom model ID
     composeRule.onNodeWithTag("add_provider_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("dialog_provider_name").performTextInput("Custom Test LLM")
-    composeRule.onNodeWithTag("dialog_save_provider").performClick()
-    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("provider_model_input").performTextClearance()
+    composeRule.onNodeWithTag("provider_model_input").performTextInput("my-unrestricted-model")
+    composeRule.onNodeWithTag("save_provider_button").performScrollTo().performClick()
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.onAllNodesWithText("Custom Test LLM").fetchSemanticsNodes().isNotEmpty()
+    }
     composeRule.onNodeWithText("Custom Test LLM").assertIsDisplayed()
 
     // Navigate to History

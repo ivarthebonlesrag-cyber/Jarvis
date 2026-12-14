@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
@@ -40,7 +39,6 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.CodebaseExplorerScreen
 import com.example.ui.screens.HistoryScreen
-import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.KaldaRoutes
 import com.example.ui.screens.MarketplaceScreen
 import com.example.ui.screens.OverlaySettingsScreen
@@ -65,7 +63,7 @@ fun KaldaApp(viewModel: KaldaViewModel) {
   val providers by viewModel.providers.collectAsStateWithLifecycle()
   val maskedKeys by viewModel.maskedKeys.collectAsStateWithLifecycle()
   val testStatuses by viewModel.providerTestStatus.collectAsStateWithLifecycle()
-  val remoteModels by viewModel.remoteModels.collectAsStateWithLifecycle()
+  val modelLoadStates by viewModel.providerModelLoads.collectAsStateWithLifecycle()
   val messages by viewModel.messages.collectAsStateWithLifecycle()
   val streamingDraft by viewModel.streamingDraft.collectAsStateWithLifecycle()
   val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
@@ -90,13 +88,12 @@ fun KaldaApp(viewModel: KaldaViewModel) {
 
   val navController = rememberNavController()
   val navBackStackEntry by navController.currentBackStackEntryAsState()
-  val currentRoute = navBackStackEntry?.destination?.route ?: KaldaRoutes.HOME
+  val currentRoute = navBackStackEntry?.destination?.route ?: KaldaRoutes.ASSISTANT
 
   val topItems = remember {
     listOf(
-        TopNavItem(KaldaRoutes.HOME, "Home", Icons.Outlined.Home, "nav_home"),
         TopNavItem(KaldaRoutes.ASSISTANT, "Assistant", Icons.Outlined.AutoAwesome, "nav_assistant"),
-        TopNavItem(KaldaRoutes.MARKETPLACE, "API", Icons.Outlined.Hub, "nav_marketplace"),
+        TopNavItem(KaldaRoutes.MARKETPLACE, "APIs", Icons.Outlined.Hub, "nav_marketplace"),
         TopNavItem(KaldaRoutes.HISTORY, "History", Icons.Outlined.History, "nav_history"),
         TopNavItem(KaldaRoutes.SETTINGS, "Settings", Icons.Outlined.Settings, "nav_settings"),
     )
@@ -168,29 +165,9 @@ fun KaldaApp(viewModel: KaldaViewModel) {
 
           NavHost(
               navController = navController,
-              startDestination = KaldaRoutes.HOME,
+              startDestination = KaldaRoutes.ASSISTANT,
               modifier = Modifier.weight(1f).fillMaxSize(),
           ) {
-            composable(KaldaRoutes.HOME) {
-              HomeScreen(
-                  permissions = permissions,
-                  accessibilitySnapshot = accSnapshot,
-                  overlayRunning = overlayRunning,
-                  providers = providers,
-                  maskedKeys = maskedKeys,
-                  recentTasks = taskRuns,
-                  onQuickCommand = { cmd ->
-                    viewModel.sendAssistantCommand(cmd)
-                    navigateTop(KaldaRoutes.ASSISTANT)
-                  },
-                  onOpenAssistant = { navigateTop(KaldaRoutes.ASSISTANT) },
-                  onOpenPermissions = { navController.navigate(KaldaRoutes.PERMISSIONS) },
-                  onOpenOverlaySettings = { navController.navigate(KaldaRoutes.OVERLAY_SETTINGS) },
-                  onOpenMarketplace = { navigateTop(KaldaRoutes.MARKETPLACE) },
-                  onOpenCodebase = { navController.navigate(KaldaRoutes.CODEBASE_EXPLORER) },
-              )
-            }
-
             composable(KaldaRoutes.ASSISTANT) {
               AssistantScreen(
                   messages = messages,
@@ -199,6 +176,8 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                   taskState = taskState,
                   voiceState = voiceState,
                   providers = providers,
+                  permissions = permissions,
+                  overlayRunning = overlayRunning,
                   accessibilitySnapshot = accSnapshot,
                   playgroundState = playgroundState,
                   onSendCommand = viewModel::sendAssistantCommand,
@@ -206,6 +185,10 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                   onStartVoice = viewModel::startVoiceCommand,
                   onStopVoice = viewModel::stopVoiceListening,
                   onNewConversation = viewModel::startNewConversation,
+                  onSelectModel = viewModel::selectProviderAndModel,
+                  onOpenApiSetup = { navigateTop(KaldaRoutes.MARKETPLACE) },
+                  onToggleFloatingOverlay = { viewModel.toggleOverlayService() },
+                  onOpenPermissions = { navController.navigate(KaldaRoutes.PERMISSIONS) },
                   onPlaygroundButtonTap = viewModel::onPlaygroundButtonTap,
                   onPlaygroundTextChange = viewModel::onPlaygroundTextChange,
                   onPlaygroundSelectItem = viewModel::onPlaygroundSelectItem,
@@ -219,14 +202,13 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                   providers = providers,
                   maskedKeys = maskedKeys,
                   testStatuses = testStatuses,
-                  remoteModels = remoteModels,
+                  modelLoadStates = modelLoadStates,
+                  onLoadModels = viewModel::loadModelsLive,
+                  onTestConfig = viewModel::testProviderConfigLive,
                   onSaveProvider = viewModel::saveProviderConfig,
                   onToggleEnabled = viewModel::setProviderEnabled,
-                  onSetDefault = viewModel::setDefaultProvider,
                   onSetFallback = viewModel::setFallbackProvider,
                   onDeleteProvider = viewModel::deleteProvider,
-                  onTestConnection = viewModel::testProviderConnection,
-                  onFetchModels = viewModel::fetchProviderModels,
               )
             }
 

@@ -16,8 +16,15 @@ class AiProviderGateway(
     val provider = repository.getProviderById(providerId)
         ?: return ProviderHealthResult.Unhealthy("Provider not found.")
     val key = repository.getApiKey(providerId).orEmpty()
-    if (key.isBlank()) {
-      return ProviderHealthResult.Unhealthy("No API key saved for ${provider.name}.")
+    return testConnectionDirect(provider, key)
+  }
+
+  suspend fun testConnectionDirect(
+      provider: AiProviderEntity,
+      apiKey: String,
+  ): ProviderHealthResult {
+    if (apiKey.isBlank()) {
+      return ProviderHealthResult.Unhealthy("No API key provided for ${provider.name}.")
     }
 
     val expectedToken =
@@ -31,7 +38,7 @@ class AiProviderGateway(
     val res =
         invokeSingleProvider(
             provider = provider,
-            apiKey = key,
+            apiKey = apiKey,
             messages = listOf(AiChatMessage("user", prompt)),
             systemPrompt = "Follow the user prompt literally.",
             stream = false,
@@ -54,21 +61,33 @@ class AiProviderGateway(
     val provider = repository.getProviderById(providerId)
         ?: return Result.failure(IllegalArgumentException("Provider not found."))
     val key = repository.getApiKey(providerId).orEmpty()
-    return when (ProviderType.fromString(provider.providerType)) {
-      ProviderType.GEMINI -> {
-        val presets =
-            provider.availableModelsCsv
-                .split(",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .map { AiModelInfo(it, it) }
-        Result.success(presets)
-      }
+    return loadModelsForConfig(
+        providerType = provider.providerType,
+        baseUrl = provider.baseUrl,
+        apiKey = key,
+        customHeaderName = provider.customHeaderName,
+    )
+  }
+
+  suspend fun loadModelsForConfig(
+      providerType: String,
+      baseUrl: String,
+      apiKey: String,
+      customHeaderName: String = "Authorization",
+  ): Result<List<AiModelInfo>> {
+    return when (ProviderType.fromString(providerType)) {
+      ProviderType.GEMINI ->
+          geminiClient.listModels(
+              baseUrl = baseUrl,
+              apiKey = apiKey,
+              allowInsecureLocalTestUrl = allowInsecureLocalTestUrl,
+          )
       ProviderType.OPENROUTER,
       ProviderType.CUSTOM ->
           openAiClient.listModels(
-              baseUrl = provider.baseUrl,
-              apiKey = key,
+              baseUrl = baseUrl,
+              apiKey = apiKey,
+              customHeaderName = customHeaderName,
               allowInsecureLocalTestUrl = allowInsecureLocalTestUrl,
           )
     }

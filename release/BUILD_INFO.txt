@@ -3,7 +3,7 @@ Package Name: com.kalda.ai
 Version Name: 1.0.0
 Version Code: 1
 Build Type: DEBUG (debug.keystore signingConfig; no production release keystore present)
-Build Timestamp: 2026-12-14T12:45:40Z
+Build Timestamp: 2026-12-14T13:27:25Z
 Git Commit Hash: N/A (workspace initialized without .git history)
 Gradle Version: 9.3.1
 Kotlin Version: 2.4.21
@@ -11,6 +11,6 @@ Compile SDK: 36.1
 Target SDK: 36
 Minimum SDK: 24
 APK Filename: KALDA-AI-debug.apk
-APK File Size (bytes): 20402389
-APK SHA-256: 7a28ef6b60e9bd9be67dc23d4d89b80ecfcc14f09c3ac6da75e7de455c9d1343
-Build Result: SUCCESS (./gradlew clean assembleDebug testDebugUnitTest lintDebug --no-daemon)
+APK File Size (bytes): 20592804
+APK SHA-256: 376ea96ba3230567eccef078ea7e14da594a027ec898cf15641cc939a27c8a8f
+Build Result: SUCCESS (./gradlew assembleDebug testDebugUnitTest lintDebug --no-daemon)

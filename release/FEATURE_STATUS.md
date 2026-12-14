@@ -2,13 +2,13 @@
 
 | Subsystem | Implementation Status | Automated Verification | Physical Device Status |
 | :--- | :--- | :--- | :--- |
-| Material 3 Adaptive UI (`NavigationBar` + `NavigationRail`) | Implemented | Verified (`KaldaUiRobolectricTest` at `w411dp` & `w900dp`) | Pending device install |
-| Home, Assistant, Marketplace, History, Settings, Permissions, Overlay, Codebase Explorer | Implemented | Verified (`KaldaUiRobolectricTest`) | Pending device install |
+| Obsidian Charcoal & Indigo Material 3 Adaptive UI (`NavigationBar` + `NavigationRail`) | Implemented | Verified (`KaldaUiRobolectricTest` at `w411dp` & `w900dp`) | Pending device install |
+| Assistant-First Flow, Quick Model Picker Sheet, APIs (Load-Pick-Test), History, Settings, Permissions, Overlay, Codebase Explorer | Implemented | Verified (`KaldaUiRobolectricTest`) | Pending device install |
 | Native `KaldaAccessibilityService` | Implemented | Manifest, config XML & bridge verified | `BLOCKED` (no ADB/device in container) |
 | Controlled Accessibility Test Playground (In-App) | Implemented | Verified (button, input, list, selection, nav) | Available on device inside Assistant -> Lab |
-| `KaldaOverlayService` (`WindowManager` bubble + panel) | Implemented | Clamping/snap & denied-permission stop verified | `BLOCKED` (overlay over Chrome/YouTube requires device) |
-| Gemini REST/SSE Client | Implemented | Verified (`AiGatewayAndTaskEngineTest` via OkHttp Interceptor) | Requires user Gemini key on device |
-| OpenRouter & Custom HTTPS Provider Marketplace | Implemented | Verified (`AiGatewayAndTaskEngineTest` + `KaldaUiRobolectricTest`) | Requires user key on device |
+| `KaldaOverlayService` (External Floating Mini-Assistant with Live Feed & Device Controls) | Implemented | Clamping/snap & denied-permission stop verified | `BLOCKED` (overlay over Chrome/YouTube requires device) |
+| Unrestricted Gemini Live `/models` Loader & REST/SSE Client | Implemented | Verified (`AiGatewayAndTaskEngineTest` via OkHttp Interceptor) | Requires user Gemini key on device |
+| OpenRouter & Custom HTTPS Provider Marketplace (Load -> Pick -> Test) | Implemented | Verified (`AiGatewayAndTaskEngineTest` + `KaldaUiRobolectricTest`) | Requires user key on device |
 | Automatic Primary -> Secondary Provider Failover | Implemented | Verified (HTTP 503 failover test) | Ready |
 | Encrypted Credential Storage (`AndroidKeyStore` AES-GCM) | Implemented | Verified (`SecurityAndValidationTest`) | Hardware Keystore on device |
 | Autonomous Task Engine & Allowlisted `ToolRegistry` | Implemented | Verified (`SecurityAndValidationTest`, `AiGatewayAndTaskEngineTest`) | Ready |

@@ -100,6 +100,25 @@ class AiGatewayAndTaskEngineTest {
               val url = req.url.toString()
               val jsonMedia = "application/json".toMediaType()
               when {
+                url.contains("generativelanguage.googleapis.com") &&
+                    url.contains("/models?pageSize=") -> {
+                  assertEquals("test-gemini-key-123456", req.header("x-goog-api-key"))
+                  Response.Builder()
+                      .request(req)
+                      .protocol(Protocol.HTTP_1_1)
+                      .code(200)
+                      .message("OK")
+                      .body(
+                          """{"models":[
+                            {"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]},
+                            {"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportedGenerationMethods":["generateContent"]},
+                            {"name":"models/gemini-3-flash-preview","displayName":"Gemini 3 Flash Preview","supportedGenerationMethods":["generateContent"]},
+                            {"name":"models/text-embedding-004","displayName":"Text Embedding 004","supportedGenerationMethods":["embedContent"]}
+                          ]}"""
+                              .toResponseBody(jsonMedia)
+                      )
+                      .build()
+                }
                 url.contains("generativelanguage.googleapis.com") -> {
                   assertEquals("test-gemini-key-123456", req.header("x-goog-api-key"))
                   assertTrue(!url.contains("test-gemini-key-123456"))
@@ -154,7 +173,15 @@ class AiGatewayAndTaskEngineTest {
 
     val gateway = AiProviderGateway(repository, httpClient = mockHttp)
 
-    // 1. Direct Gemini connection test
+    // 1. Live Gemini model discovery & connection test (unrestricted models, excludes non-generateContent)
+    val geminiModelsRes = gateway.fetchRemoteModels("gemini_official")
+    assertTrue(geminiModelsRes.isSuccess)
+    val geminiModelIds = geminiModelsRes.getOrThrow().map { it.id }
+    assertEquals(
+        listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-3-flash-preview"),
+        geminiModelIds,
+    )
+
     val geminiHealth = gateway.testProviderConnection("gemini_official")
     assertTrue(geminiHealth is ProviderHealthResult.Healthy)
     assertEquals("KALDA GEMINI CONNECTION SUCCESS.", (geminiHealth as ProviderHealthResult.Healthy).message)

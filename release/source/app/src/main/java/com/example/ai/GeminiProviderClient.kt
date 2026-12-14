@@ -161,6 +161,67 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
         }
       }
 
+  suspend fun listModels(
+      baseUrl: String,
+      apiKey: String,
+      allowInsecureLocalTestUrl: Boolean = false,
+  ): Result<List<AiModelInfo>> =
+      withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (!allowInsecureLocalTestUrl) {
+          when (val check = UrlAndHostValidator.validateHttpsEndpoint(cleanBase)) {
+            is UrlValidationResult.Invalid ->
+                return@withContext Result.failure(IllegalArgumentException(check.reason))
+            is UrlValidationResult.Valid -> Unit
+          }
+        }
+        if (apiKey.isBlank()) {
+          return@withContext Result.failure(
+              IllegalArgumentException("Enter a Gemini API key first to load models.")
+          )
+        }
+        val endpoint = "$cleanBase/models?pageSize=100"
+        val request =
+            Request.Builder()
+                .url(endpoint)
+                .header("x-goog-api-key", apiKey.trim())
+                .get()
+                .build()
+        try {
+          httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+              val errBody = response.body?.string().orEmpty()
+              return@withContext Result.failure(
+                  IllegalStateException(extractErrorMessage(errBody, response.code, "Gemini"))
+              )
+            }
+            val raw = response.body?.string().orEmpty()
+            val arr = JSONObject(raw).optJSONArray("models") ?: JSONArray()
+            val list = buildList {
+              for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val rawName = obj.optString("name", "").trim()
+                val methods = obj.optJSONArray("supportedGenerationMethods")
+                val supportsGenerate =
+                    if (methods == null) true
+                    else
+                      (0 until methods.length()).any { idx ->
+                        methods.optString(idx) == "generateContent"
+                      }
+                if (rawName.isNotEmpty() && supportsGenerate) {
+                  val id = rawName.removePrefix("models/")
+                  val display = obj.optString("displayName", id).ifBlank { id }
+                  add(AiModelInfo(id = id, displayName = display))
+                }
+              }
+            }
+            Result.success(list)
+          }
+        } catch (e: Exception) {
+          Result.failure(e)
+        }
+      }
+
   private fun extractCandidateText(rawJson: String): String {
     return try {
       val root = JSONObject(rawJson)

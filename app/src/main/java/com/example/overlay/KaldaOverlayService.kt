@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
@@ -20,9 +21,10 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -88,7 +90,8 @@ class KaldaOverlayService : Service() {
   private var isPanelExpanded = false
   private var snapToEdge = true
   private var bubbleSizePx = 140
-  private var statusLabel: TextView? = null
+  private var repository: KaldaRepository? = null
+  private var prefsRepo: UserPreferencesRepository? = null
   private var taskEngine: AutonomousTaskEngine? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -117,14 +120,17 @@ class KaldaOverlayService : Service() {
             db.aiProviderDao(),
             SecureCredentialVault(this),
         )
+    repository = repo
+    prefsRepo = UserPreferencesRepository(this)
     taskEngine = AutonomousTaskEngine(this, repo)
 
     windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     serviceScope.launch {
-      val prefs = UserPreferencesRepository(this@KaldaOverlayService).preferences.first()
-      snapToEdge = prefs.overlaySnapToEdge
-      bubbleSizePx = dpToPx(prefs.overlayBubbleSizeDp)
-      attachOverlayBubble(prefs.overlayOpacity)
+      repo.ensureSeededDefaults()
+      val prefs = prefsRepo?.preferences?.first()
+      snapToEdge = prefs?.overlaySnapToEdge ?: true
+      bubbleSizePx = dpToPx(prefs?.overlayBubbleSizeDp ?: 56)
+      attachOverlayBubble(prefs?.overlayOpacity ?: 0.94f)
       OverlayRuntimeState.setRunning(true, "Floating assistant active")
     }
   }
@@ -206,15 +212,16 @@ class KaldaOverlayService : Service() {
         TextView(this).apply {
           text = "K"
           textSize = 18f
-          setTextColor(Color.WHITE)
+          typeface = Typeface.DEFAULT_BOLD
+          setTextColor(Color.parseColor("#FAFAFA"))
           gravity = Gravity.CENTER
           alpha = alphaValue
           contentDescription = getString(R.string.overlay_bubble_cd)
           background =
               GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#0F172A"))
-                setStroke(dpToPx(2), Color.parseColor("#38BDF8"))
+                setColor(Color.parseColor("#111116"))
+                setStroke(dpToPx(2), Color.parseColor("#6366F1"))
               }
           elevation = dpToPx(6).toFloat()
         }
@@ -314,7 +321,7 @@ class KaldaOverlayService : Service() {
             )
             .apply {
               gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-              y = (sh * 0.14f).toInt().coerceAtLeast(dpToPx(48))
+              y = (sh * 0.12f).toInt().coerceAtLeast(dpToPx(44))
             }
 
     val container =
@@ -323,9 +330,9 @@ class KaldaOverlayService : Service() {
           setPadding(dpToPx(16), dpToPx(14), dpToPx(16), dpToPx(14))
           background =
               GradientDrawable().apply {
-                cornerRadius = dpToPx(16).toFloat()
-                setColor(Color.parseColor("#11161F"))
-                setStroke(dpToPx(1), Color.parseColor("#2A3444"))
+                cornerRadius = dpToPx(20).toFloat()
+                setColor(Color.parseColor("#0D0D12"))
+                setStroke(dpToPx(1), Color.parseColor("#27272F"))
               }
         }
 
@@ -334,101 +341,228 @@ class KaldaOverlayService : Service() {
           orientation = LinearLayout.HORIZONTAL
           gravity = Gravity.CENTER_VERTICAL
         }
-    val title =
-        TextView(this).apply {
-          text = "KALDA Quick Assistant"
-          setTextColor(Color.parseColor("#F1F5F9"))
-          textSize = 16f
+    val titleCol =
+        LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
           layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-    val closeBtn =
-        Button(this).apply {
-          text = "Close"
-          setOnClickListener { toggleExpandedPanel() }
+    val titleTv =
+        TextView(this).apply {
+          text = "KALDA Assistant"
+          setTextColor(Color.parseColor("#FAFAFA"))
+          textSize = 15f
+          typeface = Typeface.DEFAULT_BOLD
         }
-    headerRow.addView(title)
+    val modelSubTv =
+        TextView(this).apply {
+          text = "Loading active provider..."
+          setTextColor(Color.parseColor("#A1A1AA"))
+          textSize = 12f
+        }
+    titleCol.addView(titleTv)
+    titleCol.addView(modelSubTv)
+
+    val openAppBtn =
+        makeOverlayChip("Open App", "#18181F", "#E4E4E7") {
+          toggleExpandedPanel()
+          val launch = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          startActivity(launch)
+        }
+    val closeBtn =
+        makeOverlayChip("×", "#18181F", "#FAFAFA") { toggleExpandedPanel() }
+
+    headerRow.addView(titleCol)
+    headerRow.addView(openAppBtn)
+    headerRow.addView(spaceView(dpToPx(6)))
     headerRow.addView(closeBtn)
 
-    val snapshot = AccessibilityBridge.snapshot.value
-    val statusTv =
-        TextView(this).apply {
-          text =
-              if (snapshot.isServiceConnected) {
-                "Active window: ${snapshot.activePackage.ifBlank { "System" }}"
-              } else {
-                "Accessibility service inactive (UI observation limited)"
-              }
-          setTextColor(Color.parseColor("#94A3B8"))
-          textSize = 13f
-          setPadding(0, dpToPx(6), 0, dpToPx(10))
+    val feedScroll =
+        ScrollView(this).apply {
+          layoutParams =
+              LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT,
+                      (sh * 0.24f).toInt().coerceIn(dpToPx(130), dpToPx(240)),
+                  )
+                  .apply { topMargin = dpToPx(10); bottomMargin = dpToPx(8) }
         }
-    statusLabel = statusTv
+    val feedColumn =
+        LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+        }
+    feedScroll.addView(feedColumn)
+
+    fun renderFeedMessages(items: List<Pair<String, String>>) {
+      feedColumn.removeAllViews()
+      if (items.isEmpty()) {
+        val empty =
+            TextView(this).apply {
+              text = "Ready over any app. Ask a question or run a device action."
+              setTextColor(Color.parseColor("#A1A1AA"))
+              textSize = 13f
+              setPadding(0, dpToPx(8), 0, dpToPx(8))
+            }
+        feedColumn.addView(empty)
+      } else {
+        items.takeLast(8).forEach { (role, content) ->
+          val isUser = role == "user"
+          val msgTv =
+              TextView(this).apply {
+                text = if (isUser) "You: $content" else content
+                setTextColor(
+                    if (isUser) Color.parseColor("#E0E7FF")
+                    else if (role == "error") Color.parseColor("#FCA5A5")
+                    else Color.parseColor("#F4F4F5")
+                )
+                textSize = 13f
+                setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8))
+                background =
+                    GradientDrawable().apply {
+                      cornerRadius = dpToPx(12).toFloat()
+                      setColor(
+                          if (isUser) Color.parseColor("#1E1B4B")
+                          else Color.parseColor("#16161D")
+                      )
+                    }
+                layoutParams =
+                    LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        )
+                        .apply { bottomMargin = dpToPx(6) }
+              }
+          feedColumn.addView(msgTv)
+        }
+      }
+      feedScroll.post { feedScroll.fullScroll(View.FOCUS_DOWN) }
+    }
 
     val input =
         EditText(this).apply {
-          hint = "Command (e.g., Open Chrome, Scroll down)"
-          setTextColor(Color.WHITE)
-          setHintTextColor(Color.parseColor("#64748B"))
-          setPadding(dpToPx(12), dpToPx(10), dpToPx(12), dpToPx(10))
+          hint = "Ask AI or command (e.g. Read screen)"
+          setTextColor(Color.parseColor("#FAFAFA"))
+          setHintTextColor(Color.parseColor("#71717A"))
+          textSize = 14f
+          setPadding(dpToPx(14), dpToPx(10), dpToPx(14), dpToPx(10))
           background =
               GradientDrawable().apply {
-                cornerRadius = dpToPx(10).toFloat()
-                setColor(Color.parseColor("#1B2230"))
-                setStroke(dpToPx(1), Color.parseColor("#334155"))
+                cornerRadius = dpToPx(14).toFloat()
+                setColor(Color.parseColor("#16161D"))
+                setStroke(dpToPx(1), Color.parseColor("#27272F"))
               }
+          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-    val actionsRow =
+    fun submitCommand(cmdText: String) {
+      val cmd = cmdText.trim()
+      if (cmd.isEmpty()) return
+      serviceScope.launch {
+        val prefs = prefsRepo?.preferences?.first()
+        val convId = prefs?.activeConversationId ?: "default_session"
+        val repo = repository ?: return@launch
+        repo.appendMessage(convId, role = "user", content = cmd)
+        val recent = repo.getRecentMessages(convId, 8).map { it.role to it.content }
+        renderFeedMessages(recent + ("assistant" to "Thinking..."))
+
+        val outcome =
+            taskEngine?.executeUserCommand(
+                command = cmd,
+                conversationId = convId,
+                allowFallback = prefs?.autoFallbackEnabled ?: true,
+            )
+        if (outcome != null) {
+          val role = if (outcome.status == "FAILED") "error" else "assistant"
+          repo.appendMessage(
+              conversationId = convId,
+              role = role,
+              content = outcome.summary,
+              providerUsed = outcome.providerUsed,
+              modelUsed = outcome.modelUsed,
+              latencyMs = outcome.latencyMs,
+          )
+        }
+        val updated = repo.getRecentMessages(convId, 8).map { it.role to it.content }
+        renderFeedMessages(updated)
+      }
+    }
+
+    val quickRow = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+    val quickInner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    listOf("Read screen", "Scroll down", "Go back").forEach { label ->
+      quickInner.addView(makeOverlayChip(label, "#18181F", "#D4D4D8") { submitCommand(label) })
+      quickInner.addView(spaceView(dpToPx(6)))
+    }
+    quickInner.addView(
+        makeOverlayChip("Stop", "#2A1519", "#FCA5A5") {
+          taskEngine?.cancelCurrentTask()
+          modelSubTv.text = "Task stopped"
+        }
+    )
+    quickRow.addView(quickInner)
+
+    val sendBtn =
+        makeOverlayChip("Send", "#6366F1", "#FFFFFF") {
+          val txt = input.text?.toString().orEmpty()
+          input.setText("")
+          submitCommand(txt)
+        }
+
+    val inputRow =
         LinearLayout(this).apply {
           orientation = LinearLayout.HORIZONTAL
-          setPadding(0, dpToPx(10), 0, 0)
+          gravity = Gravity.CENTER_VERTICAL
+          setPadding(0, dpToPx(8), 0, 0)
         }
-
-    val runBtn =
-        Button(this).apply {
-          text = "Run"
-          layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-          setOnClickListener {
-            val cmd = input.text?.toString()?.trim().orEmpty()
-            if (cmd.isNotEmpty()) {
-              input.setText("")
-              statusTv.text = "Running: $cmd"
-              serviceScope.launch {
-                val prefs = UserPreferencesRepository(this@KaldaOverlayService).preferences.first()
-                val outcome =
-                    taskEngine?.executeUserCommand(
-                        command = cmd,
-                        conversationId = prefs.activeConversationId,
-                        allowFallback = prefs.autoFallbackEnabled,
-                    )
-                statusTv.text = outcome?.summary ?: "Completed"
-              }
-            }
-          }
-        }
-
-    val stopBtn =
-        Button(this).apply {
-          text = "Stop Task"
-          setOnClickListener {
-            taskEngine?.cancelCurrentTask()
-            statusTv.text = "Task cancelled."
-          }
-        }
-
-    actionsRow.addView(runBtn)
-    actionsRow.addView(stopBtn)
+    inputRow.addView(input)
+    inputRow.addView(spaceView(dpToPx(8)))
+    inputRow.addView(sendBtn)
 
     container.addView(headerRow)
-    container.addView(statusTv)
-    container.addView(input)
-    container.addView(actionsRow)
+    container.addView(feedScroll)
+    container.addView(quickRow)
+    container.addView(inputRow)
+
+    // Hydrate header & existing messages from Room
+    serviceScope.launch {
+      val snap = AccessibilityBridge.snapshot.value
+      val repo = repository
+      val prefs = prefsRepo?.preferences?.first()
+      val activeProvider = repo?.getAllProviders()?.firstOrNull { it.isDefault && it.enabled }
+      val winLabel = if (snap.isServiceConnected) snap.activePackage.ifBlank { "System" } else "Accessibility off"
+      modelSubTv.text =
+          "${activeProvider?.name ?: "No provider"} · ${activeProvider?.defaultModel ?: "unset"} · $winLabel"
+      val convId = prefs?.activeConversationId ?: "default_session"
+      val history = repo?.getRecentMessages(convId, 8)?.map { it.role to it.content }.orEmpty()
+      renderFeedMessages(history)
+    }
 
     panelParams = params
     panelView = container
     isPanelExpanded = true
     runCatching { wm.addView(container, params) }
   }
+
+  private fun makeOverlayChip(
+      label: String,
+      bgHex: String,
+      fgHex: String,
+      onClick: () -> Unit,
+  ): TextView {
+    return TextView(this).apply {
+      text = label
+      textSize = 12f
+      setTextColor(Color.parseColor(fgHex))
+      setPadding(dpToPx(12), dpToPx(8), dpToPx(12), dpToPx(8))
+      background =
+          GradientDrawable().apply {
+            cornerRadius = dpToPx(12).toFloat()
+            setColor(Color.parseColor(bgHex))
+          }
+      setOnClickListener { onClick() }
+    }
+  }
+
+  private fun spaceView(widthPx: Int): View =
+      View(this).apply { layoutParams = LinearLayout.LayoutParams(widthPx, 1) }
 
   private fun detachViews() {
     val wm = windowManager ?: return
@@ -491,7 +625,7 @@ class KaldaOverlayService : Service() {
     return NotificationCompat.Builder(this, CHANNEL_ID)
         .setSmallIcon(R.mipmap.ic_launcher)
         .setContentTitle("KALDA AI Overlay Active")
-        .setContentText("Tap to open KALDA or stop floating assistant.")
+        .setContentText("Tap bubble anywhere on screen to use KALDA.")
         .setOngoing(true)
         .setContentIntent(openIntent)
         .addAction(0, "Stop Overlay", stopIntent)

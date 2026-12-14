@@ -177,6 +177,43 @@ class KaldaRepository(
     providerDao.updateProvider(existing.copy(enabled = enabled, updatedAt = System.currentTimeMillis()))
   }
 
+  suspend fun updateProviderModel(id: String, model: String) {
+    val existing = providerDao.getProviderById(id) ?: return
+    val clean = model.trim()
+    if (clean.isEmpty()) return
+    val models =
+        (listOf(clean) + existing.availableModelsCsv.split(",").map { it.trim() })
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(",")
+    providerDao.updateProvider(
+        existing.copy(
+            defaultModel = clean,
+            availableModelsCsv = models,
+            updatedAt = System.currentTimeMillis(),
+        )
+    )
+  }
+
+  suspend fun updateProviderAvailableModels(id: String, modelIds: List<String>) {
+    val existing = providerDao.getProviderById(id) ?: return
+    val merged =
+        (modelIds + existing.defaultModel)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    val nextDefault =
+        if (existing.defaultModel in merged) existing.defaultModel
+        else merged.firstOrNull() ?: existing.defaultModel
+    providerDao.updateProvider(
+        existing.copy(
+            defaultModel = nextDefault,
+            availableModelsCsv = merged.joinToString(","),
+            updatedAt = System.currentTimeMillis(),
+        )
+    )
+  }
+
   suspend fun setDefaultProvider(id: String) = providerDao.setDefaultProvider(id)
 
   suspend fun setFallbackProvider(id: String) = providerDao.setFallbackProvider(id)

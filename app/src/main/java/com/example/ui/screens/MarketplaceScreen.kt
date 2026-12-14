@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,44 +10,51 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiModelInfo
 import com.example.data.local.AiProviderEntity
+import com.example.ui.ModelLoadUiState
 import com.example.ui.theme.LocalKaldaColors
 
 @Composable
@@ -53,7 +62,9 @@ fun MarketplaceScreen(
     providers: List<AiProviderEntity>,
     maskedKeys: Map<String, String>,
     testStatuses: Map<String, String>,
-    remoteModels: Map<String, List<AiModelInfo>>,
+    modelLoadStates: Map<String, ModelLoadUiState>,
+    onLoadModels: (providerId: String, type: String, baseUrl: String, enteredKey: String, customHeader: String) -> Unit,
+    onTestConfig: (providerId: String, name: String, type: String, baseUrl: String, model: String, enteredKey: String, customHeader: String) -> Unit,
     onSaveProvider:
         (
             existingId: String?,
@@ -68,15 +79,75 @@ fun MarketplaceScreen(
             isFallback: Boolean,
         ) -> String?,
     onToggleEnabled: (String, Boolean) -> Unit,
-    onSetDefault: (String) -> Unit,
     onSetFallback: (String) -> Unit,
     onDeleteProvider: (String) -> Unit,
-    onTestConnection: (String) -> Unit,
-    onFetchModels: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-  var editingProvider by remember { mutableStateOf<AiProviderEntity?>(null) }
-  var showCreateDialog by remember { mutableStateOf(false) }
+  var selectedProviderId by rememberSaveable { mutableStateOf("gemini_official") }
+  var creatingNewCustom by rememberSaveable { mutableStateOf(false) }
+
+  val selectedEntity =
+      if (creatingNewCustom) null
+      else providers.firstOrNull { it.id == selectedProviderId } ?: providers.firstOrNull()
+
+  val activeKeyId = selectedEntity?.id ?: "new_custom"
+  var nameInput by remember(activeKeyId) { mutableStateOf(selectedEntity?.name ?: "") }
+  var baseUrlInput by remember(activeKeyId) {
+    mutableStateOf(selectedEntity?.baseUrl ?: "https://api.openai.com/v1")
+  }
+  var modelInput by remember(activeKeyId) {
+    mutableStateOf(selectedEntity?.defaultModel ?: "gpt-4o-mini")
+  }
+  var apiKeyInput by remember(activeKeyId) { mutableStateOf("") }
+  var showKey by remember { mutableStateOf(false) }
+  var customHeaderInput by remember(activeKeyId) {
+    mutableStateOf(selectedEntity?.customHeaderName ?: "Authorization")
+  }
+  var modelSearch by remember(activeKeyId) { mutableStateOf("") }
+  var validationError by remember(activeKeyId) { mutableStateOf<String?>(null) }
+  var pendingSelectByName by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(providers, pendingSelectByName) {
+    val target = pendingSelectByName
+    if (!target.isNullOrBlank()) {
+      val matched = providers.lastOrNull { it.name == target }
+      if (matched != null) {
+        selectedProviderId = matched.id
+        creatingNewCustom = false
+        pendingSelectByName = null
+      }
+    }
+  }
+
+  LaunchedEffect(selectedEntity?.defaultModel) {
+    if (selectedEntity != null && modelInput.isBlank()) {
+      modelInput = selectedEntity.defaultModel
+    }
+  }
+
+  val providerType = selectedEntity?.providerType ?: "CUSTOM"
+  val loadState = modelLoadStates[activeKeyId] ?: ModelLoadUiState()
+  val testStatus = testStatuses[activeKeyId]
+  val masked = if (selectedEntity != null) maskedKeys[selectedEntity.id] ?: "Not configured" else "Not configured"
+
+  val loadedList: List<AiModelInfo> =
+      if (loadState.models.isNotEmpty()) {
+        loadState.models
+      } else {
+        selectedEntity?.availableModelsCsv
+            .orEmpty()
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { AiModelInfo(it, it) }
+      }
+
+  val filteredModels =
+      loadedList.filter { info ->
+        modelSearch.isBlank() ||
+            info.id.contains(modelSearch, ignoreCase = true) ||
+            info.displayName.contains(modelSearch, ignoreCase = true)
+      }
 
   LazyColumn(
       modifier = modifier.fillMaxSize(),
@@ -87,8 +158,48 @@ fun MarketplaceScreen(
     item {
       Column(
           modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        Text(text = "API & Models", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            text = "1. Enter API key  ·  2. Load models  ·  3. Pick any model & test",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Provider Selector Row (Gemini, OpenRouter, Custom, + Add)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+          providers.forEach { p ->
+            FilterChip(
+                selected = !creatingNewCustom && selectedEntity?.id == p.id,
+                onClick = {
+                  creatingNewCustom = false
+                  selectedProviderId = p.id
+                },
+                label = {
+                  Text(if (p.isDefault) "${p.name} (Active)" else p.name)
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("provider_chip_${p.id}"),
+            )
+          }
+          OutlinedButton(
+              onClick = { creatingNewCustom = true },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("add_provider_button"),
+          ) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(" Custom API")
+          }
+        }
+      }
+    }
+
+    // Step 1 & 2: API Key, Endpoint & Load Models
+    item {
+      KaldaSectionCard(modifier = Modifier.widthIn(max = 760.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -96,351 +207,307 @@ fun MarketplaceScreen(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "API Marketplace",
-                style = MaterialTheme.typography.headlineSmall,
+                text = if (creatingNewCustom) "New Custom API" else selectedEntity?.name ?: "Provider",
+                style = MaterialTheme.typography.titleMedium,
             )
-            Text(
-                text = "Keys are encrypted in Android Keystore and never logged.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            StatusDotText(
+                label = "Keystore",
+                active = masked != "Not configured",
+                activeText = masked,
+                inactiveText = "No key saved",
             )
           }
-          Button(
-              onClick = { showCreateDialog = true },
-              modifier = Modifier.heightIn(min = 48.dp).testTag("add_provider_button"),
-          ) {
-            Icon(Icons.Outlined.Add, contentDescription = null)
-            Text(" Add API")
+          if (selectedEntity != null) {
+            Switch(
+                checked = selectedEntity.enabled,
+                onCheckedChange = { onToggleEnabled(selectedEntity.id, it) },
+                modifier = Modifier.testTag("provider_toggle_${selectedEntity.id}"),
+            )
           }
+        }
+
+        if (creatingNewCustom) {
+          OutlinedTextField(
+              value = nameInput,
+              onValueChange = { nameInput = it },
+              label = { Text("Provider Name") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("dialog_provider_name"),
+          )
+        }
+
+        OutlinedTextField(
+            value = apiKeyInput,
+            onValueChange = { apiKeyInput = it },
+            label = {
+              Text(
+                  if (masked == "Not configured") "Enter API Key"
+                  else "API Key (leave blank to use saved)"
+              )
+            },
+            singleLine = true,
+            visualTransformation =
+                if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+              IconButton(onClick = { showKey = !showKey }) {
+                Icon(
+                    imageVector =
+                        if (showKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = "Toggle key visibility",
+                )
+              }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("provider_key_input"),
+        )
+
+        OutlinedTextField(
+            value = baseUrlInput,
+            onValueChange = { baseUrlInput = it },
+            label = { Text("HTTPS Base URL") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("provider_url_input"),
+        )
+
+        if (providerType == "CUSTOM") {
+          OutlinedTextField(
+              value = customHeaderInput,
+              onValueChange = { customHeaderInput = it },
+              label = { Text("Auth Header Name (default: Authorization)") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("provider_header_input"),
+          )
+        }
+
+        Button(
+            onClick = {
+              onLoadModels(
+                  activeKeyId,
+                  providerType,
+                  baseUrlInput,
+                  apiKeyInput,
+                  customHeaderInput,
+              )
+            },
+            enabled = !loadState.isLoading,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("load_models_button"),
+        ) {
+          if (loadState.isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary,
+            )
+            Text("  Loading Models...")
+          } else {
+            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("  Load Models from API")
+          }
+        }
+
+        if (!loadState.statusMessage.isNullOrBlank()) {
+          Text(
+              text = loadState.statusMessage,
+              style = MaterialTheme.typography.bodySmall,
+              color =
+                  if (loadState.isError) LocalKaldaColors.current.error
+                  else LocalKaldaColors.current.success,
+              modifier = Modifier.testTag("load_models_status"),
+          )
         }
       }
     }
 
-    if (providers.isEmpty()) {
-      item {
-        KaldaEmptyState(
-            icon = Icons.Outlined.Hub,
-            title = "No AI providers",
-            subtitle = "Add Gemini, OpenRouter, or a custom HTTPS endpoint.",
+    // Step 3 & 4: Pick Any Model (Unrestricted) + Save & Test
+    item {
+      KaldaSectionCard(modifier = Modifier.widthIn(max = 760.dp)) {
+        Text(
+            text = "Model Choice & Live Test",
+            style = MaterialTheme.typography.titleMedium,
         )
-      }
-    } else {
-      items(providers, key = { it.id }) { provider ->
-        val masked = maskedKeys[provider.id] ?: "Not configured"
-        val testStatus = testStatuses[provider.id]
-        KaldaSectionCard(modifier = Modifier.widthIn(max = 760.dp)) {
-          Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
+        OutlinedTextField(
+            value = modelInput,
+            onValueChange = { modelInput = it },
+            label = { Text("Active Model ID (pick below or type any model)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("provider_model_input"),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Button(
+              onClick = {
+                val targetName = nameInput.ifBlank { selectedEntity?.name ?: "Custom Provider" }
+                val err =
+                    onSaveProvider(
+                        selectedEntity?.id,
+                        targetName,
+                        providerType,
+                        baseUrlInput,
+                        modelInput,
+                        apiKeyInput.takeIf { it.isNotBlank() },
+                        customHeaderInput,
+                        selectedEntity?.enabled ?: true,
+                        true,
+                        selectedEntity?.isFallback ?: false,
+                    )
+                validationError = err
+                if (err == null && creatingNewCustom) {
+                  pendingSelectByName = targetName
+                } else if (err == null) {
+                  creatingNewCustom = false
+                }
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_provider_button"),
           ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(text = provider.name, style = MaterialTheme.typography.titleMedium)
-              Text(
-                  text = "${provider.providerType} · ${provider.defaultModel}",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Switch(
-                checked = provider.enabled,
-                onCheckedChange = { onToggleEnabled(provider.id, it) },
-                modifier = Modifier.testTag("provider_toggle_${provider.id}"),
-            )
+            Text("Save & Set Active")
           }
+          OutlinedButton(
+              onClick = {
+                onTestConfig(
+                    activeKeyId,
+                    nameInput.ifBlank { selectedEntity?.name ?: providerType },
+                    providerType,
+                    baseUrlInput,
+                    modelInput,
+                    apiKeyInput,
+                    customHeaderInput,
+                )
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_model_button"),
+          ) {
+            Text("Test Model")
+          }
+        }
 
-          StatusDotText(
-              label = "Credential",
-              active = masked != "Not configured",
-              activeText = masked,
-              inactiveText = "Not configured",
-          )
+        if (!validationError.isNullOrBlank()) {
           Text(
-              text = provider.baseUrl,
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              text = validationError.orEmpty(),
+              style = MaterialTheme.typography.bodySmall,
+              color = LocalKaldaColors.current.error,
           )
+        }
 
-          val roleLine =
-              buildList {
-                    if (provider.isDefault) add("Primary Default")
-                    if (provider.isFallback) add("Fallback")
-                  }
-                  .joinToString(" · ")
-          if (roleLine.isNotEmpty()) {
-            Text(
-                text = roleLine,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-          }
-
-          if (!testStatus.isNullOrBlank()) {
+        if (!testStatus.isNullOrBlank()) {
+          Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.surfaceContainerHigh,
+              border =
+                  BorderStroke(
+                      1.dp,
+                      if (testStatus.startsWith("Connected")) LocalKaldaColors.current.success
+                      else LocalKaldaColors.current.subtleBorder,
+                  ),
+              modifier = Modifier.fillMaxWidth().testTag("provider_test_result"),
+          ) {
             Text(
                 text = testStatus,
                 style = MaterialTheme.typography.bodySmall,
                 color =
                     if (testStatus.startsWith("Connected")) LocalKaldaColors.current.success
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testTag("provider_test_result_${provider.id}"),
+                    else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(12.dp),
             )
           }
+        }
 
+        if (selectedEntity != null) {
           Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
           ) {
-            OutlinedButton(
-                onClick = { editingProvider = provider },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("edit_provider_${provider.id}"),
+            TextButton(
+                onClick = { onSetFallback(selectedEntity.id) },
+                modifier = Modifier.testTag("set_fallback_${selectedEntity.id}"),
             ) {
-              Icon(Icons.Outlined.Edit, contentDescription = null)
-              Text(" Configure")
+              Text(if (selectedEntity.isFallback) "Fallback Provider ✓" else "Set as Fallback")
             }
-            OutlinedButton(
-                onClick = { onTestConnection(provider.id) },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_provider_${provider.id}"),
-            ) {
-              Text("Test")
-            }
-            if (provider.id.startsWith("custom_")) {
+            if (selectedEntity.id.startsWith("custom_")) {
               IconButton(
-                  onClick = { onDeleteProvider(provider.id) },
-                  modifier = Modifier.testTag("delete_provider_${provider.id}"),
+                  onClick = {
+                    onDeleteProvider(selectedEntity.id)
+                    selectedProviderId = "gemini_official"
+                  },
+                  modifier = Modifier.testTag("delete_provider_${selectedEntity.id}"),
               ) {
-                Icon(Icons.Outlined.Delete, contentDescription = "Delete provider")
-              }
-            }
-          }
-
-          Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            if (!provider.isDefault) {
-              TextButton(
-                  onClick = { onSetDefault(provider.id) },
-                  modifier = Modifier.testTag("set_default_${provider.id}"),
-              ) {
-                Text("Set Primary")
-              }
-            }
-            if (!provider.isFallback) {
-              TextButton(
-                  onClick = { onSetFallback(provider.id) },
-                  modifier = Modifier.testTag("set_fallback_${provider.id}"),
-              ) {
-                Text("Set Fallback")
-              }
-            }
-            if (provider.providerType == "OPENROUTER" || provider.providerType == "CUSTOM") {
-              TextButton(
-                  onClick = { onFetchModels(provider.id) },
-                  modifier = Modifier.testTag("fetch_models_${provider.id}"),
-              ) {
-                Text("List Models")
+                Icon(Icons.Outlined.Delete, contentDescription = "Delete custom provider")
               }
             }
           }
         }
       }
     }
-  }
 
-  val activeTarget = editingProvider
-  if (activeTarget != null || showCreateDialog) {
-    ProviderConfigOverlay(
-        existing = activeTarget,
-        remoteModels = activeTarget?.let { remoteModels[it.id] }.orEmpty(),
-        onDismiss = {
-          editingProvider = null
-          showCreateDialog = false
-        },
-        onSave = { name, type, url, model, key, header, enabled, isDef, isFall ->
-          val err =
-              onSaveProvider(
-                  activeTarget?.id,
-                  name,
-                  type,
-                  url,
-                  model,
-                  key,
-                  header,
-                  enabled,
-                  isDef,
-                  isFall,
-              )
-          if (err == null) {
-            editingProvider = null
-            showCreateDialog = false
-          }
-          err
-        },
-    )
-  }
-}
-
-@Composable
-private fun ProviderConfigOverlay(
-    existing: AiProviderEntity?,
-    remoteModels: List<AiModelInfo>,
-    onDismiss: () -> Unit,
-    onSave:
-        (
-            name: String,
-            type: String,
-            url: String,
-            model: String,
-            apiKey: String?,
-            header: String,
-            enabled: Boolean,
-            isDefault: Boolean,
-            isFallback: Boolean,
-        ) -> String?,
-) {
-  androidx.activity.compose.BackHandler(onBack = onDismiss)
-
-  var name by remember { mutableStateOf(existing?.name ?: "") }
-  var providerType by remember { mutableStateOf(existing?.providerType ?: "CUSTOM") }
-  var baseUrl by remember {
-    mutableStateOf(existing?.baseUrl ?: "https://api.openai.com/v1")
-  }
-  var model by remember { mutableStateOf(existing?.defaultModel ?: "gpt-4o-mini") }
-  var apiKey by remember { mutableStateOf("") }
-  var customHeader by remember { mutableStateOf(existing?.customHeaderName ?: "Authorization") }
-  var isDefault by remember { mutableStateOf(existing?.isDefault ?: false) }
-  var isFallback by remember { mutableStateOf(existing?.isFallback ?: false) }
-  var errorMsg by remember { mutableStateOf<String?>(null) }
-  var showModelDropdown by remember { mutableStateOf(false) }
-
-  val suggestedModels =
-      (existing?.availableModelsCsv.orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() } +
-              remoteModels.map { it.id })
-          .distinct()
-
-  androidx.compose.foundation.layout.Box(
-      modifier =
-          Modifier.fillMaxSize()
-              .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f))
-              .padding(16.dp),
-      contentAlignment = Alignment.Center,
-  ) {
-    androidx.compose.material3.Surface(
-        modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp).testTag("provider_editor_panel"),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-      Column(
-          modifier =
-              Modifier.fillMaxWidth()
-                  .verticalScroll(androidx.compose.foundation.rememberScrollState())
-                  .padding(20.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Text(
-            text = if (existing == null) "Add Custom Provider" else "Configure ${existing.name}",
-            style = MaterialTheme.typography.titleLarge,
-        )
-        OutlinedTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = { Text("Provider Name") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("dialog_provider_name"),
-        )
-        OutlinedTextField(
-            value = baseUrl,
-            onValueChange = { baseUrl = it },
-            label = { Text("HTTPS Base URL") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("dialog_provider_url"),
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+    // Searchable Loaded Models Catalog
+    if (loadedList.isNotEmpty()) {
+      item {
+        Column(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          OutlinedTextField(
-              value = model,
-              onValueChange = { model = it },
-              label = { Text("Model ID") },
-              singleLine = true,
-              modifier = Modifier.weight(1f).testTag("dialog_provider_model"),
+          Text(
+              text = "Available Models (${filteredModels.size})",
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          if (suggestedModels.isNotEmpty()) {
-            TextButton(onClick = { showModelDropdown = true }) { Text("Pick") }
-            DropdownMenu(
-                expanded = showModelDropdown,
-                onDismissRequest = { showModelDropdown = false },
-            ) {
-              suggestedModels.forEach { m ->
-                DropdownMenuItem(
-                    text = { Text(m) },
-                    onClick = {
-                      model = m
-                      showModelDropdown = false
-                    },
+          OutlinedTextField(
+              value = modelSearch,
+              onValueChange = { modelSearch = it },
+              placeholder = { Text("Filter loaded models (e.g. flash, pro, claude, llama)...") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("model_search_input"),
+          )
+        }
+      }
+
+      items(filteredModels.distinctBy { it.id }.take(120), key = { it.id }) { item ->
+        val isPicked = modelInput.equals(item.id, ignoreCase = true)
+        Surface(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .widthIn(max = 760.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { modelInput = item.id }
+                    .testTag("loaded_model_${item.id}"),
+            color =
+                if (isPicked) MaterialTheme.colorScheme.surfaceContainerHigh
+                else MaterialTheme.colorScheme.surfaceContainer,
+            border =
+                BorderStroke(
+                    1.dp,
+                    if (isPicked) MaterialTheme.colorScheme.primary
+                    else LocalKaldaColors.current.subtleBorder,
+                ),
+        ) {
+          Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(text = item.id, style = MaterialTheme.typography.bodyMedium)
+              if (item.displayName != item.id) {
+                Text(
+                    text = item.displayName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
             }
-          }
-        }
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            label = {
-              Text(if (existing == null) "API Key" else "New API Key (leave blank to keep)")
-            },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("dialog_provider_key"),
-        )
-        if (providerType == "CUSTOM") {
-          OutlinedTextField(
-              value = customHeader,
-              onValueChange = { customHeader = it },
-              label = { Text("Auth Header Name") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("dialog_provider_header"),
-          )
-        }
-        if (!errorMsg.isNullOrBlank()) {
-          Text(
-              text = errorMsg.orEmpty(),
-              style = MaterialTheme.typography.bodySmall,
-              color = LocalKaldaColors.current.error,
-          )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-          TextButton(onClick = onDismiss) { Text("Cancel") }
-          Spacer(modifier = Modifier.width(8.dp))
-          Button(
-              onClick = {
-                val err =
-                    onSave(
-                        name,
-                        providerType,
-                        baseUrl,
-                        model,
-                        apiKey.takeIf { it.isNotBlank() },
-                        customHeader,
-                        existing?.enabled ?: true,
-                        isDefault,
-                        isFallback,
-                    )
-                errorMsg = err
-              },
-              modifier = Modifier.heightIn(min = 48.dp).testTag("dialog_save_provider"),
-          ) {
-            Text("Save")
+            if (isPicked) {
+              Icon(
+                  imageVector = Icons.Outlined.Check,
+                  contentDescription = "Selected model",
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(18.dp),
+              )
+            }
           }
         }
       }
+      item { HorizontalDivider(color = LocalKaldaColors.current.subtleBorder) }
     }
   }
 }

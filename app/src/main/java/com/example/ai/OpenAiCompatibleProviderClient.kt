@@ -184,6 +184,7 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
   suspend fun listModels(
       baseUrl: String,
       apiKey: String,
+      customHeaderName: String = "Authorization",
       allowInsecureLocalTestUrl: Boolean = false,
   ): Result<List<AiModelInfo>> =
       withContext(Dispatchers.IO) {
@@ -195,19 +196,26 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
           }
         }
         val endpoint = "$cleanBase/models"
+        val headerName = customHeaderName.trim().ifBlank { "Authorization" }
         val reqBuilder = Request.Builder().url(endpoint).get()
         if (apiKey.isNotBlank()) {
-          reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+          val value =
+              if (headerName.equals("Authorization", ignoreCase = true)) "Bearer ${apiKey.trim()}"
+              else apiKey.trim()
+          reqBuilder.header(headerName, value)
         }
         try {
           httpClient.newCall(reqBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) {
-              return@withContext Result.failure(IllegalStateException("HTTP ${response.code} listing models"))
+              val errBody = response.body?.string().orEmpty()
+              return@withContext Result.failure(
+                  IllegalStateException(extractError(errBody, response.code, "Provider"))
+              )
             }
             val raw = response.body?.string().orEmpty()
             val data = JSONObject(raw).optJSONArray("data") ?: JSONArray()
             val list = buildList {
-              for (i in 0 until minOf(data.length(), 40)) {
+              for (i in 0 until minOf(data.length(), 500)) {
                 val obj = data.getJSONObject(i)
                 val id = obj.optString("id", "").trim()
                 if (id.isNotEmpty()) {
