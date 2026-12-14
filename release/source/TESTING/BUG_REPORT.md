@@ -1,0 +1,8 @@
+# KALDA AI — Defect & Bug Resolution Log
+
+| Bug ID | Severity | Component | Root Cause | Resolution | Verification |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| BUG-001 | HIGH | `KaldaAccessibilityService.kt` | `findMatchingNode` declared `predicate` lambda before defaulted `depth: Int = 0`, causing Kotlin trailing-lambda parameter mismatch errors during compilation. | Reordered parameters to `(node, query, depth = 0, predicate)` so trailing lambdas bind cleanly. | `:app:compileDebugKotlin` & `assembleDebug` passed |
+| BUG-002 | HIGH | `app/build.gradle.kts` / Robolectric | Container runs as `root` (`HOME=/root`), while pre-cached Robolectric SDK 36 artifact sits in `/home/appuser/.m2/repository/...`, causing `MavenArtifactFetcher` offline failure. | Configured `testOptions.unitTests.all` to set `robolectric.offline=true` and `robolectric.dependency.dir` dynamically only if that local cache exists, plus `maxHeapSize = "2048m"`. | All 14 JVM & Robolectric tests pass |
+| BUG-003 | MEDIUM | `MarketplaceScreen.kt` | `ProviderConfigDialog` used `AlertDialog` with an unconstrained `Row` containing `weight(1f)` `OutlinedTextField`, causing `AppNotIdleException` layout/focus loop under Compose UI test and tight soft-keyboard spacing on 720x1600 screens. | Replaced `AlertDialog` with a scrollable, keyboard-safe in-screen modal `Surface` panel (`ProviderConfigOverlay`) with `BackHandler` and `fillMaxWidth()` constraints. | `KaldaUiRobolectricTest` passes |
+| BUG-004 | MEDIUM | `AssistantScreen.kt` | Applied `.imePadding()` inside a `Scaffold` already configured with `WindowInsets.safeDrawing` (which includes IME insets), risking double bottom padding. | Removed redundant `.imePadding()` from `AssistantScreen`. | Verified in `KaldaUiRobolectricTest` |

@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">KALDA AI</string>
+    <string name="accessibility_service_label">KALDA AI Automation Engine</string>
+    <string name="accessibility_service_summary">Reads active screen elements and performs user-commanded clicks, scrolling, and text input.</string>
+    <string name="accessibility_service_description">KALDA AI uses Android Accessibility to inspect UI elements and execute user-requested cross-app actions locally on your device. No keystrokes or credentials are transmitted without explicit user action.</string>
+    <string name="overlay_bubble_cd">KALDA Floating Assistant</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_assistant">Assistant</string>
+    <string name="nav_marketplace">Marketplace</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "KALDA AI",
+  "description": "Autonomous Android AI Assistant with native Accessibility Engine, Floating Overlay, Multi-Provider AI Marketplace (Gemini, OpenRouter, Custom), and Secure Keystore Vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,278 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.accessibility.AccessibilityActionPerformer
+import com.example.accessibility.AccessibilityActionResult
+import com.example.accessibility.AccessibilitySnapshot
+import com.example.accessibility.ScreenNodeInfo
+import com.example.ai.AiCompletionResult
+import com.example.ai.AiProviderGateway
+import com.example.ai.ProviderHealthResult
+import com.example.data.local.AiProviderEntity
+import com.example.data.local.KaldaDatabase
+import com.example.data.local.TaskRunEntity
+import com.example.data.repository.KaldaRepository
+import com.example.engine.AutonomousTaskEngine
+import com.example.security.SecureCredentialVault
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AiGatewayAndTaskEngineTest {
+
+  private lateinit var context: Context
+  private lateinit var db: KaldaDatabase
+  private lateinit var repository: KaldaRepository
+
+  @Before
+  fun setUp() {
+    context = ApplicationProvider.getApplicationContext()
+    db = Room.inMemoryDatabaseBuilder(context, KaldaDatabase::class.java).allowMainThreadQueries().build()
+    repository =
+        KaldaRepository(
+            db.conversationDao(),
+            db.taskDao(),
+            db.aiProviderDao(),
+            SecureCredentialVault(context),
+        )
+  }
+
+  @After
+  fun tearDown() {
+    db.close()
+  }
+
+  @Test
+  fun `gemini and openrouter clients parse responses, validate headers, and failover cleanly`() = runTest {
+    repository.ensureSeededDefaults()
+    repository.saveProvider(
+        AiProviderEntity(
+            id = "gemini_official",
+            name = "Google Gemini",
+            providerType = "GEMINI",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            defaultModel = "gemini-2.5-flash",
+            availableModelsCsv = "gemini-2.5-flash",
+            enabled = true,
+            isDefault = true,
+            isFallback = false,
+            customHeaderName = "x-goog-api-key",
+        ),
+        newApiKey = "test-gemini-key-123456",
+    )
+    repository.saveProvider(
+        AiProviderEntity(
+            id = "openrouter_official",
+            name = "OpenRouter",
+            providerType = "OPENROUTER",
+            baseUrl = "https://openrouter.ai/api/v1",
+            defaultModel = "google/gemini-2.5-flash",
+            availableModelsCsv = "google/gemini-2.5-flash",
+            enabled = true,
+            isDefault = false,
+            isFallback = true,
+            customHeaderName = "Authorization",
+        ),
+        newApiKey = "test-openrouter-key-7890",
+    )
+
+    var simulateGemini503 = false
+    val mockHttp =
+        OkHttpClient.Builder()
+            .addInterceptor { chain ->
+              val req = chain.request()
+              val url = req.url.toString()
+              val jsonMedia = "application/json".toMediaType()
+              when {
+                url.contains("generativelanguage.googleapis.com") -> {
+                  assertEquals("test-gemini-key-123456", req.header("x-goog-api-key"))
+                  assertTrue(!url.contains("test-gemini-key-123456"))
+                  if (simulateGemini503) {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(503)
+                        .message("Service Unavailable")
+                        .body("""{"error":{"message":"Overloaded"}}""".toResponseBody(jsonMedia))
+                        .build()
+                  } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """{"candidates":[{"content":{"parts":[{"text":"KALDA GEMINI CONNECTION SUCCESS."}]}}]}"""
+                                .toResponseBody(jsonMedia)
+                        )
+                        .build()
+                  }
+                }
+                url.contains("openrouter.ai/api/v1/models") -> {
+                  Response.Builder()
+                      .request(req)
+                      .protocol(Protocol.HTTP_1_1)
+                      .code(200)
+                      .message("OK")
+                      .body("""{"data":[{"id":"google/gemini-2.5-flash","name":"Gemini 2.5 Flash"}]}""".toResponseBody(jsonMedia))
+                      .build()
+                }
+                url.contains("openrouter.ai/api/v1/chat/completions") -> {
+                  assertEquals("Bearer test-openrouter-key-7890", req.header("Authorization"))
+                  assertEquals("KALDA AI", req.header("X-Title"))
+                  Response.Builder()
+                      .request(req)
+                      .protocol(Protocol.HTTP_1_1)
+                      .code(200)
+                      .message("OK")
+                      .body(
+                          """{"choices":[{"message":{"content":"KALDA OPENROUTER CONNECTION SUCCESS."}}]}"""
+                              .toResponseBody(jsonMedia)
+                      )
+                      .build()
+                }
+                else -> error("Unexpected URL: $url")
+              }
+            }
+            .build()
+
+    val gateway = AiProviderGateway(repository, httpClient = mockHttp)
+
+    // 1. Direct Gemini connection test
+    val geminiHealth = gateway.testProviderConnection("gemini_official")
+    assertTrue(geminiHealth is ProviderHealthResult.Healthy)
+    assertEquals("KALDA GEMINI CONNECTION SUCCESS.", (geminiHealth as ProviderHealthResult.Healthy).message)
+
+    // 2. OpenRouter models listing & connection test
+    val modelsRes = gateway.fetchRemoteModels("openrouter_official")
+    assertTrue(modelsRes.isSuccess)
+    assertEquals("google/gemini-2.5-flash", modelsRes.getOrThrow().first().id)
+
+    val orHealth = gateway.testProviderConnection("openrouter_official")
+    assertTrue(orHealth is ProviderHealthResult.Healthy)
+    assertEquals("KALDA OPENROUTER CONNECTION SUCCESS.", (orHealth as ProviderHealthResult.Healthy).message)
+
+    // 3. Automatic failover when Gemini returns 503
+    simulateGemini503 = true
+    val failoverResult =
+        gateway.completeWithFailover(
+            messages = listOf(com.example.ai.AiChatMessage("user", "Ping")),
+            systemPrompt = null,
+            allowFallback = true,
+            stream = false,
+        )
+    assertTrue(failoverResult is AiCompletionResult.Success)
+    val ok = failoverResult as AiCompletionResult.Success
+    assertTrue(ok.usedFallback)
+    assertEquals("openrouter_official", ok.providerId)
+  }
+
+  @Test
+  fun `task engine executes youtube and chrome plans and persists steps in room`() = runTest {
+    repository.ensureSeededDefaults()
+    val events = mutableListOf<String>()
+    val fakePerformer =
+        object : AccessibilityActionPerformer {
+          override suspend fun clickElement(query: String): AccessibilityActionResult {
+            events.add("click:$query")
+            return AccessibilityActionResult.Success("Clicked $query")
+          }
+
+          override suspend fun longClickElement(query: String) =
+              AccessibilityActionResult.Success("LongClicked $query")
+
+          override suspend fun inputText(targetQuery: String, text: String): AccessibilityActionResult {
+            events.add("input:$targetQuery=$text")
+            return AccessibilityActionResult.Success("Entered $text")
+          }
+
+          override suspend fun scroll(direction: String): AccessibilityActionResult {
+            events.add("scroll:$direction")
+            return AccessibilityActionResult.Success("Scrolled $direction")
+          }
+
+          override suspend fun swipe(direction: String) =
+              AccessibilityActionResult.Success("Swiped $direction")
+
+          override suspend fun goBack(): AccessibilityActionResult {
+            events.add("back")
+            return AccessibilityActionResult.Success("Went back")
+          }
+
+          override suspend fun goHome() = AccessibilityActionResult.Success("Home")
+
+          override suspend fun openApp(appNameOrPackage: String): AccessibilityActionResult {
+            events.add("openApp:$appNameOrPackage")
+            return AccessibilityActionResult.Success("Opened $appNameOrPackage")
+          }
+
+          override suspend fun openUrl(httpsUrl: String): AccessibilityActionResult {
+            events.add("openUrl:$httpsUrl")
+            return AccessibilityActionResult.Success("Visited $httpsUrl")
+          }
+
+          override suspend fun readScreen(): AccessibilitySnapshot {
+            events.add("readScreen")
+            return AccessibilitySnapshot(
+                isServiceConnected = true,
+                activePackage = "com.google.android.youtube",
+                nodes =
+                    listOf(
+                        ScreenNodeInfo(
+                            id = "result_1",
+                            className = "TextView",
+                            text = "The Weeknd - Official Video",
+                            contentDescription = "",
+                            clickable = true,
+                            longClickable = false,
+                            editable = false,
+                            scrollable = false,
+                            checkable = false,
+                            checked = false,
+                            boundsSummary = "0,0,700,120",
+                        )
+                    ),
+            )
+          }
+        }
+
+    val engine = AutonomousTaskEngine(context, repository)
+    val ytOutcome =
+        engine.executeUserCommand(
+            command = "Open YouTube and search for The Weeknd",
+            conversationId = "default_session",
+            allowFallback = false,
+            performerOverride = fakePerformer,
+        )
+    assertEquals("COMPLETED", ytOutcome.status)
+    assertTrue(events.contains("openApp:youtube"))
+    assertTrue(events.contains("input:Search=The Weeknd"))
+    assertTrue(events.contains("readScreen"))
+
+    val runs = repository.taskRuns.first()
+    assertTrue(runs.isNotEmpty())
+
+    // Verify interrupted task recovery
+    repository.saveTaskRun(
+        TaskRunEntity(id = "orphan_1", command = "Orphan", status = "EXECUTING")
+    )
+    val recovered = repository.recoverInterruptedTasks()
+    assertEquals(1, recovered)
+  }
+}

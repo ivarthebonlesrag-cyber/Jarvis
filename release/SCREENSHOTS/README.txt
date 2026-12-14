@@ -1,0 +1,1 @@
+Screenshots are not bundled in this headless build artifact because no Android Emulator or ADB-connected physical device is present in the cloud build container. Capture real device screenshots on your target Android 15 handset (e.g., Samsung Galaxy A05, 720x1600) for home.png, assistant.png, marketplace.png, and settings.png after installing KALDA-AI-debug.apk.
