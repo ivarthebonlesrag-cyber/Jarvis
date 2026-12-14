@@ -68,6 +68,12 @@ class KaldaOverlayService : Service() {
     private const val CHANNEL_ID = "kalda_overlay_channel"
     private const val NOTIFICATION_ID = 4201
 
+    @Volatile private var activeInstance: KaldaOverlayService? = null
+
+    fun setTouchable(touchable: Boolean) {
+      activeInstance?.setTouchableInternal(touchable)
+    }
+
     fun start(context: Context) {
       val intent = Intent(context, KaldaOverlayService::class.java).setAction(ACTION_START)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -110,6 +116,7 @@ class KaldaOverlayService : Service() {
 
   override fun onCreate() {
     super.onCreate()
+    activeInstance = this
     createNotificationChannel()
     val notification = buildForegroundNotification()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -148,6 +155,28 @@ class KaldaOverlayService : Service() {
       if (pendingAutoExpand && !isPanelExpanded) {
         pendingAutoExpand = false
         showExpandedPanel()
+      }
+    }
+  }
+
+  fun setTouchableInternal(touchable: Boolean) {
+    serviceScope.launch {
+      val wm = windowManager ?: return@launch
+      bubbleParams?.let { bp ->
+        if (!touchable) {
+          bp.flags = bp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+          bp.flags = bp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        bubbleView?.let { runCatching { wm.updateViewLayout(it, bp) } }
+      }
+      panelParams?.let { pp ->
+        if (!touchable) {
+          pp.flags = pp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+          pp.flags = pp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        panelView?.let { runCatching { wm.updateViewLayout(it, pp) } }
       }
     }
   }

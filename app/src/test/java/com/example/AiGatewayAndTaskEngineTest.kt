@@ -288,6 +288,7 @@ class AiGatewayAndTaskEngineTest {
                 nodes =
                     listOf(
                         ScreenNodeInfo(
+                            index = 1,
                             id = "result_1",
                             className = "TextView",
                             text = "The Weeknd - Official Video",
@@ -441,6 +442,7 @@ class AiGatewayAndTaskEngineTest {
                     nodes =
                         listOf(
                             ScreenNodeInfo(
+                                index = 1,
                                 id = "song_1",
                                 className = "TextView",
                                 text = "Latest Song - Artist Official",

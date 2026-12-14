@@ -28,8 +28,8 @@ import kotlinx.coroutines.withContext
 class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPerformer {
 
   companion object {
-    private const val MAX_TREE_DEPTH = 30
-    private const val MAX_NODE_COUNT = 220
+    private const val MAX_TREE_DEPTH = 2000
+    private const val MAX_NODE_COUNT = 150
     private const val EVENT_DEBOUNCE_MS = 160L
     private const val VOLUME_CHORD_WINDOW_MS = 380L
     private const val VOLUME_CHORD_COOLDOWN_MS = 750L
@@ -131,19 +131,13 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
     }
   }
 
-  override fun onInterrupt() {
-    // Keep bridge clean without crashing
-  }
+  override fun onInterrupt() {}
 
   override fun onUnbind(intent: Intent?): Boolean {
     AccessibilityBridge.detachPerformer(this)
     return super.onUnbind(intent)
   }
 
-  /**
-   * Resolves the real app window root underneath KALDA's own overlay panel so AI sees and acts
-   * on Chrome, YouTube, Google, or any active app even when the floating assistant board is open.
-   */
   private fun findTargetWindowRoot(): AccessibilityNodeInfo? {
     val active = rootInActiveWindow
     if (active != null && active.packageName?.toString() != packageName) {
@@ -177,7 +171,7 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
               updatedAt = now,
           )
         } else {
-          val collected = ArrayList<ScreenNodeInfo>(48)
+          val collected = ArrayList<ScreenNodeInfo>(128)
           collectNodes(root, depth = 0, out = collected)
           AccessibilitySnapshot(
               isServiceConnected = true,
@@ -212,8 +206,10 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
                 node.isEditable ||
                 node.isScrollable)
     ) {
+      val idx = out.size + 1
       out.add(
           ScreenNodeInfo(
+              index = idx,
               id = viewId,
               className = node.className?.toString().orEmpty(),
               text = text,
@@ -237,97 +233,146 @@ class KaldaAccessibilityService : AccessibilityService(), AccessibilityActionPer
 
   override suspend fun clickElement(query: String): AccessibilityActionResult =
       withContext(Dispatchers.Main) {
-        val root = findTargetWindowRoot()
-            ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
-        val target =
-            findMatchingNode(root, query) {
+        KaldaOverlayService.setTouchable(false)
+        try {
+          val root = findTargetWindowRoot()
+              ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
+          
+          val q = query.trim()
+          val target = if (q.startsWith("#")) {
+            val num = q.removePrefix("#").toIntOrNull()
+            val currentNodes = AccessibilityBridge.snapshot.value.nodes
+            val nodeInfo = currentNodes.firstOrNull { it.index == num }
+            if (nodeInfo != null) {
+              findMatchingNode(root, nodeInfo.label) { it.isVisibleToUser }
+            } else null
+          } else {
+            findMatchingNode(root, q) {
               it.isVisibleToUser && (it.isClickable || it.isFocusable || !it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank())
             }
-                ?: return@withContext AccessibilityActionResult.Failed("Element '$query' not found on screen.")
+          } ?: return@withContext AccessibilityActionResult.Failed("Element '$query' not found on screen.")
 
-        val clickableNode = findClickableAncestor(target) ?: target
-        val ok = clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        if (ok) {
-          refreshSnapshot(force = true)
-          return@withContext AccessibilityActionResult.Success("Clicked '$query'.")
-        }
+          val clickableNode = findClickableAncestor(target) ?: target
+          val preSnapshotSummary = AccessibilityBridge.snapshot.value.summaryText()
 
-        // Coordinate tap fallback for WebViews / Chrome links / RecyclerView custom rows
-        val rect = Rect()
-        clickableNode.getBoundsInScreen(rect)
-        if (rect.width() > 0 && rect.height() > 0) {
-          val tapped = tapAtCoordinates(rect.exactCenterX(), rect.exactCenterY())
-          refreshSnapshot(force = true)
-          if (tapped) {
-            return@withContext AccessibilityActionResult.Success("Tapped '$query' by screen bounds.")
+          val ok = clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+          
+          // Reliable wait / settle up to 8 seconds checking if screen changed
+          val startTime = System.currentTimeMillis()
+          var screenChanged = false
+          while (System.currentTimeMillis() - startTime < 8000L) {
+            delay(200L)
+            refreshSnapshot(force = true)
+            val postSummary = AccessibilityBridge.snapshot.value.summaryText()
+            if (postSummary != preSnapshotSummary) {
+              screenChanged = true
+              break
+            }
           }
+
+          if (ok && screenChanged) {
+            return@withContext AccessibilityActionResult.Success("Clicked '$query' (screen updated).")
+          }
+
+          // Fallback: tap center of bounds with dispatchGesture if ACTION_CLICK didn't change screen or failed
+          val rect = Rect()
+          clickableNode.getBoundsInScreen(rect)
+          if (rect.width() > 0 && rect.height() > 0) {
+            val tapped = tapAtCoordinates(rect.exactCenterX(), rect.exactCenterY())
+            delay(400L)
+            refreshSnapshot(force = true)
+            if (tapped) {
+              return@withContext AccessibilityActionResult.Success("Tapped '$query' by gesture coordinates.")
+            }
+          }
+          if (ok) AccessibilityActionResult.Success("Clicked '$query'.")
+          else AccessibilityActionResult.Failed("Could not click '$query'.")
+        } finally {
+          KaldaOverlayService.setTouchable(true)
         }
-        AccessibilityActionResult.Failed("Could not click '$query'.")
       }
 
   override suspend fun longClickElement(query: String): AccessibilityActionResult =
       withContext(Dispatchers.Main) {
-        val root = findTargetWindowRoot()
-            ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
-        val target = findMatchingNode(root, query) { it.isVisibleToUser }
-            ?: return@withContext AccessibilityActionResult.Failed("Element '$query' not found.")
-        val longClickable = findAncestor(target) { it.isLongClickable } ?: target
-        val ok = longClickable.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
-        refreshSnapshot(force = true)
-        if (ok) AccessibilityActionResult.Success("Long-clicked '$query'.")
-        else AccessibilityActionResult.Failed("System rejected long click on '$query'.")
+        KaldaOverlayService.setTouchable(false)
+        try {
+          val root = findTargetWindowRoot()
+              ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
+          val target = findMatchingNode(root, query) { it.isVisibleToUser }
+              ?: return@withContext AccessibilityActionResult.Failed("Element '$query' not found.")
+          val longClickable = findAncestor(target) { it.isLongClickable } ?: target
+          val ok = longClickable.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+          
+          val startTime = System.currentTimeMillis()
+          while (System.currentTimeMillis() - startTime < 4000L) {
+            delay(200L)
+            refreshSnapshot(force = true)
+          }
+          if (ok) AccessibilityActionResult.Success("Long-clicked '$query'.")
+          else AccessibilityActionResult.Failed("System rejected long click on '$query'.")
+        } finally {
+          KaldaOverlayService.setTouchable(true)
+        }
       }
 
   override suspend fun inputText(targetQuery: String, text: String): AccessibilityActionResult =
       withContext(Dispatchers.Main) {
-        var root = findTargetWindowRoot()
-            ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
+        KaldaOverlayService.setTouchable(false)
+        try {
+          var root = findTargetWindowRoot()
+              ?: return@withContext AccessibilityActionResult.Failed("No active window root available.")
 
-        var editableNode =
-            (if (targetQuery.isNotBlank()) findMatchingNode(root, targetQuery) { it.isEditable && it.isVisibleToUser }
-            else null)
-                ?: findFirstNode(root) { it.isEditable && it.isFocused && it.isVisibleToUser }
-                ?: findFirstNode(root) { it.isEditable && it.isVisibleToUser }
+          var editableNode =
+              (if (targetQuery.isNotBlank()) findMatchingNode(root, targetQuery) { it.isEditable && it.isVisibleToUser }
+              else null)
+                  ?: findFirstNode(root) { it.isEditable && it.isFocused && it.isVisibleToUser }
+                  ?: findFirstNode(root) { it.isEditable && it.isVisibleToUser }
 
-        // Chrome/YouTube often hide the real EditText until the Search bar/button is clicked first
-        if (editableNode == null && targetQuery.isNotBlank()) {
-          val clickableField =
-              findMatchingNode(root, targetQuery) { it.isVisibleToUser && (it.isClickable || it.isFocusable) }
-                  ?: findMatchingNode(root, "search") { it.isVisibleToUser && it.isClickable }
-          if (clickableField != null) {
-            (findClickableAncestor(clickableField) ?: clickableField)
-                .performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            delay(350L)
-            root = findTargetWindowRoot() ?: root
-            editableNode =
-                findFirstNode(root) { it.isEditable && it.isFocused && it.isVisibleToUser }
-                    ?: findFirstNode(root) { it.isEditable && it.isVisibleToUser }
-          }
-        }
-
-        val field =
-            editableNode
-                ?: return@withContext AccessibilityActionResult.Failed("No editable text field found on screen.")
-
-        field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val args =
-            Bundle().apply {
-              putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+          if (editableNode == null && targetQuery.isNotBlank()) {
+            val clickableField =
+                findMatchingNode(root, targetQuery) { it.isVisibleToUser && (it.isClickable || it.isFocusable) }
+                    ?: findMatchingNode(root, "search") { it.isVisibleToUser && it.isClickable }
+            if (clickableField != null) {
+              (findClickableAncestor(clickableField) ?: clickableField)
+                  .performAction(AccessibilityNodeInfo.ACTION_CLICK)
+              delay(400L)
+              root = findTargetWindowRoot() ?: root
+              editableNode =
+                  findFirstNode(root) { it.isEditable && it.isFocused && it.isVisibleToUser }
+                      ?: findFirstNode(root) { it.isEditable && it.isVisibleToUser }
             }
-        val ok = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (!ok) {
-          refreshSnapshot(force = true)
-          return@withContext AccessibilityActionResult.Failed("Could not set text on target field.")
-        }
+          }
 
-        // Auto-submit IME Enter/Search action on Android 11+ (API 30+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-          delay(120L)
-          field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+          val field =
+              editableNode
+                  ?: return@withContext AccessibilityActionResult.Failed("No editable text field found on screen.")
+
+          field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+          field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+          val args =
+              Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+              }
+          val ok = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+          if (!ok) {
+            refreshSnapshot(force = true)
+            return@withContext AccessibilityActionResult.Failed("Could not set text on target field.")
+          }
+
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            delay(200L)
+            field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+          }
+          
+          val startTime = System.currentTimeMillis()
+          while (System.currentTimeMillis() - startTime < 5000L) {
+            delay(200L)
+            refreshSnapshot(force = true)
+          }
+          AccessibilityActionResult.Success("Entered '${text.take(40)}' into ${targetQuery.ifBlank { "input field" }}.")
+        } finally {
+          KaldaOverlayService.setTouchable(true)
         }
-        refreshSnapshot(force = true)
-        AccessibilityActionResult.Success("Entered '${text.take(40)}' into ${targetQuery.ifBlank { "input field" }}.")
       }
 
   override suspend fun scroll(direction: String): AccessibilityActionResult =

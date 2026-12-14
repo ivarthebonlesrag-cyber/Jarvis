@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class ScreenNodeInfo(
+    val index: Int,
     val id: String,
     val className: String,
     val text: String,
@@ -19,6 +20,27 @@ data class ScreenNodeInfo(
 ) {
   val label: String
     get() = text.ifBlank { contentDescription }.ifBlank { id.substringAfterLast('/') }
+
+  val nodeType: String
+    get() = when {
+      editable -> "EditText"
+      clickable -> "Button"
+      scrollable -> "Scrollable"
+      className.contains("Button", true) -> "Button"
+      className.contains("EditText", true) -> "EditText"
+      className.contains("TextView", true) -> "TextView"
+      className.contains("ImageView", true) -> "Image"
+      else -> className.substringAfterLast('.')
+    }
+
+  val stateSummary: String
+    get() = buildString {
+      if (clickable) append("clickable, ")
+      if (editable) append("editable, ")
+      if (scrollable) append("scrollable, ")
+      if (checked) append("checked, ")
+      if (length > 2) setLength(length - 2)
+    }.ifBlank { "normal" }
 }
 
 data class AccessibilitySnapshot(
@@ -28,7 +50,7 @@ data class AccessibilitySnapshot(
     val nodes: List<ScreenNodeInfo> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
-  fun summaryText(maxItems: Int = 24): String {
+  fun summaryText(maxItems: Int = 150): String {
     if (!isServiceConnected) return "Accessibility service is not connected."
     if (nodes.isEmpty()) return "Active app: $activePackage (no readable UI nodes)."
     val filtered = nodes.filter { it.label.isNotBlank() || it.editable || it.clickable || it.scrollable }
@@ -41,19 +63,14 @@ data class AccessibilitySnapshot(
           (interactive + staticText).take(maxItems)
         }
     val readable =
-        selected.joinToString("\n") { node ->
-          val flags = buildList {
-            if (node.clickable) add("btn")
-            if (node.editable) add("input")
-            if (node.scrollable) add("scroll")
-          }
-          val tag = if (flags.isNotEmpty()) "[${flags.joinToString(",")}] " else ""
-          "- $tag${node.label.ifBlank { node.className.substringAfterLast('.') }}"
-        }
+        selected.mapIndexed { idx, node ->
+          "#${idx + 1} [${node.nodeType}] \"${node.label}\" (${node.stateSummary}) bounds=[${node.boundsSummary}]"
+        }.joinToString("\n")
     val header =
         buildString {
           append("Active package: ${activePackage.ifBlank { "unknown" }}")
           if (windowTitle.isNotBlank()) append(" ($windowTitle)")
+          append(" (${selected.size} elements)")
         }
     return "$header\n$readable"
   }
