@@ -1,1 +1,1 @@
-a937fe7f58133e747a4d4043e1eedd046cfeeed5e13ab0079fdc0a30c5d313d2  release/KALDA-AI-debug.apk
+a618c2346abaf876a0222d80e6372b3a9e996fe40cad6d56c3dc6ebe1d1ba985  release/KALDA-AI-debug.apk
