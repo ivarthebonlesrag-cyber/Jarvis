@@ -180,43 +180,52 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
               IllegalArgumentException("Enter a Gemini API key first to load models.")
           )
         }
-        val endpoint = "$cleanBase/models?pageSize=100"
-        val request =
-            Request.Builder()
-                .url(endpoint)
-                .header("x-goog-api-key", apiKey.trim())
-                .get()
-                .build()
+        val allModels = mutableListOf<AiModelInfo>()
+        val seenIds = linkedSetOf<String>()
+        var pageToken: String? = null
+        var pageCount = 0
         try {
-          httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-              val errBody = response.body?.string().orEmpty()
-              return@withContext Result.failure(
-                  IllegalStateException(extractErrorMessage(errBody, response.code, "Gemini"))
-              )
+          do {
+            val urlBuilder =
+                StringBuilder("$cleanBase/models?pageSize=1000")
+            if (!pageToken.isNullOrBlank()) {
+              urlBuilder.append("&pageToken=")
+              urlBuilder.append(java.net.URLEncoder.encode(pageToken, "UTF-8"))
             }
-            val raw = response.body?.string().orEmpty()
-            val arr = JSONObject(raw).optJSONArray("models") ?: JSONArray()
-            val list = buildList {
+            val request =
+                Request.Builder()
+                    .url(urlBuilder.toString())
+                    .header("x-goog-api-key", apiKey.trim())
+                    .get()
+                    .build()
+            var nextToken: String? = null
+            httpClient.newCall(request).execute().use { response ->
+              if (!response.isSuccessful) {
+                val errBody = response.body?.string().orEmpty()
+                return@withContext Result.failure(
+                    IllegalStateException(extractErrorMessage(errBody, response.code, "Gemini"))
+                )
+              }
+              val raw = response.body?.string().orEmpty()
+              val root = JSONObject(raw)
+              val arr = root.optJSONArray("models") ?: JSONArray()
               for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val rawName = obj.optString("name", "").trim()
-                val methods = obj.optJSONArray("supportedGenerationMethods")
-                val supportsGenerate =
-                    if (methods == null) true
-                    else
-                      (0 until methods.length()).any { idx ->
-                        methods.optString(idx) == "generateContent"
-                      }
-                if (rawName.isNotEmpty() && supportsGenerate) {
+                if (rawName.isNotEmpty()) {
                   val id = rawName.removePrefix("models/")
-                  val display = obj.optString("displayName", id).ifBlank { id }
-                  add(AiModelInfo(id = id, displayName = display))
+                  if (seenIds.add(id)) {
+                    val display = obj.optString("displayName", id).ifBlank { id }
+                    allModels.add(AiModelInfo(id = id, displayName = display))
+                  }
                 }
               }
+              nextToken = root.optString("nextPageToken", "").takeIf { it.isNotBlank() }
             }
-            Result.success(list)
-          }
+            pageToken = nextToken
+            pageCount++
+          } while (!pageToken.isNullOrBlank() && pageCount < 25)
+          Result.success(allModels)
         } catch (e: Exception) {
           Result.failure(e)
         }

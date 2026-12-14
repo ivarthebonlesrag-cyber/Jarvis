@@ -551,10 +551,40 @@ private fun QuickModelPickerSheet(
         OutlinedTextField(
             value = filter,
             onValueChange = { filter = it },
-            placeholder = { Text("Search loaded models...") },
+            placeholder = { Text("Search or type any model ID...") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("quick_model_search"),
         )
+        val trimmedCustom = filter.trim()
+        val targetProviderId = activeProviderId ?: providers.firstOrNull { it.enabled }?.id
+        if (trimmedCustom.isNotEmpty() && targetProviderId != null) {
+          Surface(
+              onClick = { onPickModel(targetProviderId, trimmedCustom) },
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+              modifier = Modifier.fillMaxWidth().testTag("quick_model_use_custom"),
+          ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                  text = "Use custom: $trimmedCustom",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.weight(1f),
+              )
+              Icon(
+                  imageVector = Icons.Outlined.Check,
+                  contentDescription = "Use typed model",
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+        }
         LazyColumn(
             modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -569,7 +599,7 @@ private fun QuickModelPickerSheet(
             if (models.isNotEmpty()) {
               item(key = "hdr_${provider.id}") {
                 Text(
-                    text = provider.name,
+                    text = "${provider.name} (${models.size})",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),

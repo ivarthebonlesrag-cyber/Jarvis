@@ -103,20 +103,25 @@ class AiGatewayAndTaskEngineTest {
                 url.contains("generativelanguage.googleapis.com") &&
                     url.contains("/models?pageSize=") -> {
                   assertEquals("test-gemini-key-123456", req.header("x-goog-api-key"))
+                  val body =
+                      if (url.contains("pageToken=page2")) {
+                        """{"models":[
+                          {"name":"models/imagen-3.0-generate-002","displayName":"Imagen 3.0","supportedGenerationMethods":["predict"]},
+                          {"name":"models/text-embedding-004","displayName":"Text Embedding 004","supportedGenerationMethods":["embedContent"]}
+                        ]}"""
+                      } else {
+                        """{"models":[
+                          {"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]},
+                          {"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportedGenerationMethods":["generateContent"]},
+                          {"name":"models/gemini-3-flash-preview","displayName":"Gemini 3 Flash Preview","supportedGenerationMethods":["generateContent"]}
+                        ],"nextPageToken":"page2"}"""
+                      }
                   Response.Builder()
                       .request(req)
                       .protocol(Protocol.HTTP_1_1)
                       .code(200)
                       .message("OK")
-                      .body(
-                          """{"models":[
-                            {"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]},
-                            {"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportedGenerationMethods":["generateContent"]},
-                            {"name":"models/gemini-3-flash-preview","displayName":"Gemini 3 Flash Preview","supportedGenerationMethods":["generateContent"]},
-                            {"name":"models/text-embedding-004","displayName":"Text Embedding 004","supportedGenerationMethods":["embedContent"]}
-                          ]}"""
-                              .toResponseBody(jsonMedia)
-                      )
+                      .body(body.toResponseBody(jsonMedia))
                       .build()
                 }
                 url.contains("generativelanguage.googleapis.com") -> {
@@ -144,12 +149,17 @@ class AiGatewayAndTaskEngineTest {
                   }
                 }
                 url.contains("openrouter.ai/api/v1/models") -> {
+                  val manyModels =
+                      (1..520).joinToString(",") { idx ->
+                        val id = if (idx == 1) "google/gemini-2.5-flash" else "vendor/model-$idx"
+                        """{"id":"$id","name":"Model $idx"}"""
+                      }
                   Response.Builder()
                       .request(req)
                       .protocol(Protocol.HTTP_1_1)
                       .code(200)
                       .message("OK")
-                      .body("""{"data":[{"id":"google/gemini-2.5-flash","name":"Gemini 2.5 Flash"}]}""".toResponseBody(jsonMedia))
+                      .body("""{"data":[$manyModels]}""".toResponseBody(jsonMedia))
                       .build()
                 }
                 url.contains("openrouter.ai/api/v1/chat/completions") -> {
@@ -173,12 +183,18 @@ class AiGatewayAndTaskEngineTest {
 
     val gateway = AiProviderGateway(repository, httpClient = mockHttp)
 
-    // 1. Live Gemini model discovery & connection test (unrestricted models, excludes non-generateContent)
+    // 1. Live Gemini model discovery loads ALL pages & ALL models without filtering
     val geminiModelsRes = gateway.fetchRemoteModels("gemini_official")
     assertTrue(geminiModelsRes.isSuccess)
     val geminiModelIds = geminiModelsRes.getOrThrow().map { it.id }
     assertEquals(
-        listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-3-flash-preview"),
+        listOf(
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-3-flash-preview",
+            "imagen-3.0-generate-002",
+            "text-embedding-004",
+        ),
         geminiModelIds,
     )
 
@@ -186,9 +202,10 @@ class AiGatewayAndTaskEngineTest {
     assertTrue(geminiHealth is ProviderHealthResult.Healthy)
     assertEquals("KALDA GEMINI CONNECTION SUCCESS.", (geminiHealth as ProviderHealthResult.Healthy).message)
 
-    // 2. OpenRouter models listing & connection test
+    // 2. OpenRouter models listing (>500 uncapped) & connection test
     val modelsRes = gateway.fetchRemoteModels("openrouter_official")
     assertTrue(modelsRes.isSuccess)
+    assertEquals(520, modelsRes.getOrThrow().size)
     assertEquals("google/gemini-2.5-flash", modelsRes.getOrThrow().first().id)
 
     val orHealth = gateway.testProviderConnection("openrouter_official")

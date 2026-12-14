@@ -119,8 +119,8 @@ fun MarketplaceScreen(
     }
   }
 
-  LaunchedEffect(selectedEntity?.defaultModel) {
-    if (selectedEntity != null && modelInput.isBlank()) {
+  LaunchedEffect(selectedEntity?.id, selectedEntity?.defaultModel) {
+    if (selectedEntity != null && !creatingNewCustom) {
       modelInput = selectedEntity.defaultModel
     }
   }
@@ -462,14 +462,30 @@ fun MarketplaceScreen(
         }
       }
 
-      items(filteredModels.distinctBy { it.id }.take(120), key = { it.id }) { item ->
+      items(filteredModels.distinctBy { it.id }, key = { it.id }) { item ->
         val isPicked = modelInput.equals(item.id, ignoreCase = true)
         Surface(
             modifier =
                 Modifier.fillMaxWidth()
                     .widthIn(max = 760.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { modelInput = item.id }
+                    .clickable {
+                      modelInput = item.id
+                      if (selectedEntity != null && !creatingNewCustom) {
+                        onSaveProvider(
+                            selectedEntity.id,
+                            selectedEntity.name,
+                            selectedEntity.providerType,
+                            baseUrlInput,
+                            item.id,
+                            apiKeyInput.takeIf { it.isNotBlank() },
+                            customHeaderInput,
+                            selectedEntity.enabled,
+                            true,
+                            selectedEntity.isFallback,
+                        )
+                      }
+                    }
                     .testTag("loaded_model_${item.id}"),
             color =
                 if (isPicked) MaterialTheme.colorScheme.surfaceContainerHigh

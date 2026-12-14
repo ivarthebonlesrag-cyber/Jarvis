@@ -41,6 +41,17 @@ class KaldaUiRobolectricTest {
     }
     composeRule.onNodeWithText("gemini-2.5-pro").assertIsDisplayed()
 
+    // Re-open Quick Model Picker and apply any arbitrary custom model ID directly
+    composeRule.onNodeWithTag("assistant_model_selector").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("quick_model_search").performTextInput("gemini-exp-custom-123")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("quick_model_use_custom").performClick()
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.onAllNodesWithText("gemini-exp-custom-123").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeRule.onNodeWithText("gemini-exp-custom-123").assertIsDisplayed()
+
     // Toggle Accessibility Test Lab and verify interactive accessibility controls
     composeRule.onNodeWithTag("assistant_tab_lab").performClick()
     composeRule.waitForIdle()

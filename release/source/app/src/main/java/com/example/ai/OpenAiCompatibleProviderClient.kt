@@ -212,14 +212,29 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
                   IllegalStateException(extractError(errBody, response.code, "Provider"))
               )
             }
-            val raw = response.body?.string().orEmpty()
-            val data = JSONObject(raw).optJSONArray("data") ?: JSONArray()
+            val raw = response.body?.string().orEmpty().trim()
+            val data =
+                when {
+                  raw.startsWith("[") -> JSONArray(raw)
+                  else -> {
+                    val root = JSONObject(raw)
+                    root.optJSONArray("data") ?: root.optJSONArray("models") ?: JSONArray()
+                  }
+                }
             val list = buildList {
-              for (i in 0 until minOf(data.length(), 500)) {
-                val obj = data.getJSONObject(i)
-                val id = obj.optString("id", "").trim()
-                if (id.isNotEmpty()) {
-                  val name = obj.optString("name", id).ifBlank { id }
+              val seen = linkedSetOf<String>()
+              for (i in 0 until data.length()) {
+                val entry = data.opt(i)
+                val obj = entry as? JSONObject
+                val rawId =
+                    when {
+                      obj != null -> obj.optString("id", "").ifBlank { obj.optString("name", "") }.trim()
+                      entry is String -> entry.trim()
+                      else -> ""
+                    }
+                val id = rawId.removePrefix("models/")
+                if (id.isNotEmpty() && seen.add(id)) {
+                  val name = obj?.optString("name", id)?.ifBlank { id } ?: id
                   add(AiModelInfo(id = id, displayName = name))
                 }
               }
