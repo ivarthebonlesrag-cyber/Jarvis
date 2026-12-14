@@ -101,14 +101,14 @@ class AiGatewayAndTaskEngineTest {
               val jsonMedia = "application/json".toMediaType()
               when {
                 url.contains("generativelanguage.googleapis.com") &&
-                    url.contains("/models?pageSize=") -> {
+                    (url.endsWith("/models") || url.contains("/models?")) -> {
                   assertEquals("test-gemini-key-123456", req.header("x-goog-api-key"))
                   val body =
                       if (url.contains("pageToken=page2")) {
                         """{"models":[
                           {"name":"models/imagen-3.0-generate-002","displayName":"Imagen 3.0","supportedGenerationMethods":["predict"]},
                           {"name":"models/text-embedding-004","displayName":"Text Embedding 004","supportedGenerationMethods":["embedContent"]}
-                        ]}"""
+                        ],"nextPageToken":null}"""
                       } else {
                         """{"models":[
                           {"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]},
@@ -183,7 +183,16 @@ class AiGatewayAndTaskEngineTest {
 
     val gateway = AiProviderGateway(repository, httpClient = mockHttp)
 
-    // 1. Live Gemini model discovery loads ALL pages & ALL models without filtering
+    // 1. Live Gemini model discovery loads ALL pages & ALL models (even with quotes/spaces in key & missing /v1beta)
+    val directGeminiRes =
+        gateway.loadModelsForConfig(
+            providerType = "GEMINI",
+            baseUrl = "https://generativelanguage.googleapis.com",
+            apiKey = " \"test-gemini-key-123456\n\" ",
+        )
+    assertTrue(directGeminiRes.isSuccess)
+    assertEquals(5, directGeminiRes.getOrThrow().size)
+
     val geminiModelsRes = gateway.fetchRemoteModels("gemini_official")
     assertTrue(geminiModelsRes.isSuccess)
     val geminiModelIds = geminiModelsRes.getOrThrow().map { it.id }

@@ -39,7 +39,8 @@ class KaldaRepository(
               providerType = "GEMINI",
               baseUrl = "https://generativelanguage.googleapis.com/v1beta",
               defaultModel = "gemini-2.5-flash",
-              availableModelsCsv = "gemini-2.5-flash,gemini-2.5-pro,gemini-2.5-flash-lite",
+              availableModelsCsv =
+                  "gemini-2.5-flash,gemini-2.5-pro,gemini-2.5-flash-lite,gemini-2.0-flash,gemini-2.0-flash-lite,gemini-1.5-pro,gemini-1.5-flash,gemini-3-flash-preview,gemini-3.1-pro-preview",
               enabled = true,
               isDefault = true,
               isFallback = false,
@@ -55,7 +56,7 @@ class KaldaRepository(
               baseUrl = "https://openrouter.ai/api/v1",
               defaultModel = "google/gemini-2.5-flash",
               availableModelsCsv =
-                  "google/gemini-2.5-flash,anthropic/claude-3.7-sonnet,openai/gpt-4o-mini,meta-llama/llama-3.3-70b-instruct",
+                  "google/gemini-2.5-flash,google/gemini-2.5-pro,anthropic/claude-3.7-sonnet,openai/gpt-4o-mini,meta-llama/llama-3.3-70b-instruct,deepseek/deepseek-r1",
               enabled = true,
               isDefault = false,
               isFallback = true,
@@ -63,6 +64,17 @@ class KaldaRepository(
               updatedAt = now,
           )
       )
+    } else {
+      val existingGemini = providerDao.getProviderById("gemini_official")
+      if (existingGemini != null &&
+          existingGemini.availableModelsCsv == "gemini-2.5-flash,gemini-2.5-pro,gemini-2.5-flash-lite") {
+        providerDao.updateProvider(
+            existingGemini.copy(
+                availableModelsCsv =
+                    "gemini-2.5-flash,gemini-2.5-pro,gemini-2.5-flash-lite,gemini-2.0-flash,gemini-2.0-flash-lite,gemini-1.5-pro,gemini-1.5-flash,gemini-3-flash-preview,gemini-3.1-pro-preview"
+            )
+        )
+      }
     }
     if (conversationDao.getConversationById("default_session") == null) {
       conversationDao.upsertConversation(

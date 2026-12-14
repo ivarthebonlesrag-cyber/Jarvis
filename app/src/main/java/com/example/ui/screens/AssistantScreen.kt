@@ -555,11 +555,32 @@ private fun QuickModelPickerSheet(
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("quick_model_search"),
         )
+        val enabledProviders = providers.filter { it.enabled }
+        var selectedTargetProviderId by
+            remember(activeProviderId, enabledProviders) {
+              mutableStateOf(activeProviderId ?: enabledProviders.firstOrNull()?.id)
+            }
         val trimmedCustom = filter.trim()
-        val targetProviderId = activeProviderId ?: providers.firstOrNull { it.enabled }?.id
-        if (trimmedCustom.isNotEmpty() && targetProviderId != null) {
+        val targetProvider =
+            enabledProviders.firstOrNull { it.id == selectedTargetProviderId }
+                ?: enabledProviders.firstOrNull()
+        if (trimmedCustom.isNotEmpty() && targetProvider != null) {
+          if (enabledProviders.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              enabledProviders.forEach { p ->
+                FilterChip(
+                    selected = p.id == targetProvider.id,
+                    onClick = { selectedTargetProviderId = p.id },
+                    label = { Text(p.name) },
+                )
+              }
+            }
+          }
           Surface(
-              onClick = { onPickModel(targetProviderId, trimmedCustom) },
+              onClick = { onPickModel(targetProvider.id, trimmedCustom) },
               shape = RoundedCornerShape(10.dp),
               color = MaterialTheme.colorScheme.surfaceContainer,
               border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
@@ -571,7 +592,7 @@ private fun QuickModelPickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Text(
-                  text = "Use custom: $trimmedCustom",
+                  text = "Use on ${targetProvider.name}: $trimmedCustom",
                   style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.primary,
                   modifier = Modifier.weight(1f),

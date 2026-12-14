@@ -4,6 +4,8 @@ import com.example.security.UrlAndHostValidator
 import com.example.security.UrlValidationResult
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.URI
+import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -19,6 +21,26 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
   }
 
+  private fun sanitizeKey(raw: String): String =
+      raw.trim().trim('"', '\'').filter { it.code in 0x21..0x7E }
+
+  private fun normalizeBaseUrl(rawBase: String): String {
+    var clean = rawBase.trim().trimEnd('/')
+    if (clean.endsWith("/models")) {
+      clean = clean.removeSuffix("/models").trimEnd('/')
+    }
+    try {
+      val uri = URI(clean)
+      if (uri.host.equals("generativelanguage.googleapis.com", ignoreCase = true) &&
+          (uri.path.isNullOrBlank() || uri.path == "/")) {
+        clean = "$clean/v1beta"
+      }
+    } catch (_: Exception) {
+      // Validator will report invalid URI
+    }
+    return clean
+  }
+
   suspend fun generateCompletion(
       baseUrl: String,
       apiKey: String,
@@ -32,7 +54,7 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
       allowInsecureLocalTestUrl: Boolean = false,
   ): AiCompletionResult =
       withContext(Dispatchers.IO) {
-        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanBase = normalizeBaseUrl(baseUrl)
         if (!allowInsecureLocalTestUrl) {
           when (val check = UrlAndHostValidator.validateHttpsEndpoint(cleanBase)) {
             is UrlValidationResult.Invalid -> {
@@ -44,9 +66,10 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
             is UrlValidationResult.Valid -> Unit
           }
         }
-        if (apiKey.isBlank()) {
+        val cleanKey = sanitizeKey(apiKey)
+        if (cleanKey.isBlank()) {
           return@withContext AiCompletionResult.Failure(
-              message = "Gemini API key is missing. Add it in API Marketplace.",
+              message = "Gemini API key is missing. Add it in APIs.",
               providerId = providerId,
           )
         }
@@ -86,7 +109,7 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
         val request =
             Request.Builder()
                 .url(endpoint)
-                .header("x-goog-api-key", apiKey.trim())
+                .header("x-goog-api-key", cleanKey)
                 .header("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody(JSON_MEDIA))
                 .build()
@@ -154,7 +177,7 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
           }
         } catch (e: Exception) {
           AiCompletionResult.Failure(
-              message = "Gemini network error: ${e.localizedMessage ?: "connection failed"}",
+              message = "Gemini network error (${e.javaClass.simpleName}): ${e.localizedMessage ?: "connection failed"}",
               isRetryable = true,
               providerId = providerId,
           )
@@ -167,7 +190,7 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
       allowInsecureLocalTestUrl: Boolean = false,
   ): Result<List<AiModelInfo>> =
       withContext(Dispatchers.IO) {
-        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanBase = normalizeBaseUrl(baseUrl)
         if (!allowInsecureLocalTestUrl) {
           when (val check = UrlAndHostValidator.validateHttpsEndpoint(cleanBase)) {
             is UrlValidationResult.Invalid ->
@@ -175,61 +198,96 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
             is UrlValidationResult.Valid -> Unit
           }
         }
-        if (apiKey.isBlank()) {
+        val cleanKey = sanitizeKey(apiKey)
+        if (cleanKey.isBlank()) {
           return@withContext Result.failure(
-              IllegalArgumentException("Enter a Gemini API key first to load models.")
+              IllegalArgumentException("Enter a valid Gemini API key first to load models.")
           )
         }
-        val allModels = mutableListOf<AiModelInfo>()
-        val seenIds = linkedSetOf<String>()
-        var pageToken: String? = null
-        var pageCount = 0
-        try {
-          do {
-            val urlBuilder =
-                StringBuilder("$cleanBase/models?pageSize=1000")
-            if (!pageToken.isNullOrBlank()) {
-              urlBuilder.append("&pageToken=")
-              urlBuilder.append(java.net.URLEncoder.encode(pageToken, "UTF-8"))
-            }
-            val request =
-                Request.Builder()
-                    .url(urlBuilder.toString())
-                    .header("x-goog-api-key", apiKey.trim())
-                    .get()
-                    .build()
-            var nextToken: String? = null
-            httpClient.newCall(request).execute().use { response ->
-              if (!response.isSuccessful) {
-                val errBody = response.body?.string().orEmpty()
-                return@withContext Result.failure(
-                    IllegalStateException(extractErrorMessage(errBody, response.code, "Gemini"))
-                )
-              }
-              val raw = response.body?.string().orEmpty()
-              val root = JSONObject(raw)
-              val arr = root.optJSONArray("models") ?: JSONArray()
-              for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val rawName = obj.optString("name", "").trim()
-                if (rawName.isNotEmpty()) {
-                  val id = rawName.removePrefix("models/")
-                  if (seenIds.add(id)) {
-                    val display = obj.optString("displayName", id).ifBlank { id }
-                    allModels.add(AiModelInfo(id = id, displayName = display))
-                  }
-                }
-              }
-              nextToken = root.optString("nextPageToken", "").takeIf { it.isNotBlank() }
-            }
-            pageToken = nextToken
-            pageCount++
-          } while (!pageToken.isNullOrBlank() && pageCount < 25)
-          Result.success(allModels)
-        } catch (e: Exception) {
-          Result.failure(e)
-        }
+
+        val withPageSize = fetchAllPages(cleanBase, cleanKey, includePageSize = true)
+        if (withPageSize.isSuccess) return@withContext withPageSize
+
+        // Fallback without pageSize query param for custom Gemini-compatible proxies that reject pageSize
+        val withoutPageSize = fetchAllPages(cleanBase, cleanKey, includePageSize = false)
+        if (withoutPageSize.isSuccess) return@withContext withoutPageSize
+
+        withPageSize
       }
+
+  private fun fetchAllPages(
+      cleanBase: String,
+      cleanKey: String,
+      includePageSize: Boolean,
+  ): Result<List<AiModelInfo>> {
+    val allModels = mutableListOf<AiModelInfo>()
+    val seenIds = linkedSetOf<String>()
+    var pageToken: String? = null
+    var pageCount = 0
+    return try {
+      do {
+        val urlBuilder = StringBuilder("$cleanBase/models")
+        val hasQuery =
+            if (includePageSize) {
+              urlBuilder.append("?pageSize=100")
+              true
+            } else {
+              false
+            }
+        if (!pageToken.isNullOrBlank()) {
+          urlBuilder.append(if (hasQuery) "&" else "?")
+          urlBuilder.append("pageToken=")
+          urlBuilder.append(URLEncoder.encode(pageToken, "UTF-8"))
+        }
+
+        val request =
+            Request.Builder()
+                .url(urlBuilder.toString())
+                .header("x-goog-api-key", cleanKey)
+                .get()
+                .build()
+
+        var nextToken: String? = null
+        httpClient.newCall(request).execute().use { response ->
+          if (!response.isSuccessful) {
+            val errBody = response.body?.string().orEmpty()
+            return Result.failure(
+                IllegalStateException(extractErrorMessage(errBody, response.code, "Gemini"))
+            )
+          }
+          val raw = response.body?.string().orEmpty()
+          val root = JSONObject(raw)
+          val arr = root.optJSONArray("models") ?: root.optJSONArray("data") ?: JSONArray()
+          for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val rawName =
+                if (!obj.isNull("name")) obj.optString("name", "").trim()
+                else if (!obj.isNull("id")) obj.optString("id", "").trim()
+                else ""
+            if (rawName.isNotEmpty()) {
+              val id = rawName.removePrefix("models/")
+              if (seenIds.add(id)) {
+                val display =
+                    if (!obj.isNull("displayName")) obj.optString("displayName", id).ifBlank { id }
+                    else id
+                allModels.add(AiModelInfo(id = id, displayName = display))
+              }
+            }
+          }
+          nextToken =
+              if (root.isNull("nextPageToken")) null
+              else root.optString("nextPageToken", "").trim().takeIf { it.isNotEmpty() && it != "null" }
+        }
+        pageToken = nextToken
+        pageCount++
+      } while (!pageToken.isNullOrBlank() && pageCount < 50)
+      Result.success(allModels)
+    } catch (e: Exception) {
+      Result.failure(
+          IllegalStateException("${e.javaClass.simpleName}: ${e.localizedMessage ?: "Failed to load models"}")
+      )
+    }
+  }
 
   private fun extractCandidateText(rawJson: String): String {
     return try {
@@ -255,9 +313,10 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
           ""
         }
     return when (code) {
-      400 -> "$provider rejected request (HTTP 400): ${detail.ifBlank { "invalid parameters" }}"
+      400 -> "$provider rejected request (HTTP 400): ${detail.ifBlank { "invalid parameters or API key format" }}"
       401,
-      403 -> "$provider authentication failed (HTTP $code): check your API key."
+      403 -> "$provider auth failed (HTTP $code): ${detail.ifBlank { "check your API key and API permissions" }}"
+      404 -> "$provider endpoint not found (HTTP 404): verify Base URL ends with /v1beta."
       429 -> "$provider rate limit exceeded (HTTP 429). Please retry shortly or switch provider."
       503,
       504 -> "$provider temporarily unavailable (HTTP $code)."

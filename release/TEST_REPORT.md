@@ -10,7 +10,7 @@
 
 | Test ID | Feature | Environment | Status | Evidence |
 | :--- | :--- | :--- | :--- | :--- |
-| TC-BUILD-01 | Clean Gradle & APK Build | Linux Container / Gradle 9.3.1 | PASS | `BUILD SUCCESSFUL`; `app/build/outputs/apk/debug/app-debug.apk` (20,595,677 bytes) |
+| TC-BUILD-01 | Clean Gradle & APK Build | Linux Container / Gradle 9.3.1 | PASS | `BUILD SUCCESSFUL`; `app/build/outputs/apk/debug/app-debug.apk` (20,601,146 bytes) |
 | TC-BUILD-02 | Unit & Robolectric Suite | JVM + Robolectric 4.16.1 (SDK 36) | PASS | 14/14 tests passed across 6 test classes (`TEST-*.xml`) |
 | TC-BUILD-03 | Android Lint | `lintDebug` | PASS | `lintDebug` exited 0 (`app/build/reports/lint-results-debug.html`) |
 | TC-BUILD-04 | APK Integrity & Badging | `aapt2` & `apksigner` 36.0.0 | PASS | `package='com.kalda.ai'`, `minSdk=24`, `targetSdk=36`, v2 signature `Verifies` |

@@ -416,9 +416,10 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val id = existingId ?: "custom_${UUID.randomUUID().toString().take(8)}"
+    val loadLookupKey = existingId ?: "new_custom"
     viewModelScope.launch {
       val existing = repository.getProviderById(id)
-      val loadedModels = _providerModelLoads.value[id]?.models?.map { it.id }.orEmpty()
+      val loadedModels = _providerModelLoads.value[loadLookupKey]?.models?.map { it.id }.orEmpty()
       val modelsList =
           (listOf(cleanModel) +
                   loadedModels +

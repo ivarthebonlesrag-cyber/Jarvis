@@ -98,6 +98,7 @@ fun MarketplaceScreen(
   var modelInput by remember(activeKeyId) {
     mutableStateOf(selectedEntity?.defaultModel ?: "gpt-4o-mini")
   }
+  var customType by remember(creatingNewCustom) { mutableStateOf("CUSTOM") }
   var apiKeyInput by remember(activeKeyId) { mutableStateOf("") }
   var showKey by remember { mutableStateOf(false) }
   var customHeaderInput by remember(activeKeyId) {
@@ -125,7 +126,7 @@ fun MarketplaceScreen(
     }
   }
 
-  val providerType = selectedEntity?.providerType ?: "CUSTOM"
+  val providerType = if (creatingNewCustom) customType else (selectedEntity?.providerType ?: "CUSTOM")
   val loadState = modelLoadStates[activeKeyId] ?: ModelLoadUiState()
   val testStatus = testStatuses[activeKeyId]
   val masked = if (selectedEntity != null) maskedKeys[selectedEntity.id] ?: "Not configured" else "Not configured"
@@ -234,6 +235,42 @@ fun MarketplaceScreen(
               singleLine = true,
               modifier = Modifier.fillMaxWidth().testTag("dialog_provider_name"),
           )
+          Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            listOf(
+                    "CUSTOM" to "OpenAI Format",
+                    "GEMINI" to "Gemini Format",
+                    "OPENROUTER" to "OpenRouter Format",
+                )
+                .forEach { (typeKey, label) ->
+                  FilterChip(
+                      selected = customType == typeKey,
+                      onClick = {
+                        customType = typeKey
+                        when (typeKey) {
+                          "GEMINI" -> {
+                            baseUrlInput = "https://generativelanguage.googleapis.com/v1beta"
+                            customHeaderInput = "x-goog-api-key"
+                            if (modelInput == "gpt-4o-mini") modelInput = "gemini-2.5-flash"
+                          }
+                          "OPENROUTER" -> {
+                            baseUrlInput = "https://openrouter.ai/api/v1"
+                            customHeaderInput = "Authorization"
+                            if (modelInput == "gemini-2.5-flash") modelInput = "google/gemini-2.5-flash"
+                          }
+                          else -> {
+                            baseUrlInput = "https://api.openai.com/v1"
+                            customHeaderInput = "Authorization"
+                          }
+                        }
+                      },
+                      label = { Text(label) },
+                      modifier = Modifier.heightIn(min = 48.dp).testTag("custom_type_$typeKey"),
+                  )
+                }
+          }
         }
 
         OutlinedTextField(

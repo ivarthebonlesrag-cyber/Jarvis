@@ -23,6 +23,20 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
   }
 
+  private fun sanitizeKey(raw: String): String =
+      raw.trim().trim('"', '\'').filter { it.code in 0x21..0x7E }
+
+  private fun normalizeBaseUrl(rawBase: String): String {
+    var clean = rawBase.trim().trimEnd('/')
+    if (clean.endsWith("/chat/completions")) {
+      clean = clean.removeSuffix("/chat/completions").trimEnd('/')
+    }
+    if (clean.endsWith("/models")) {
+      clean = clean.removeSuffix("/models").trimEnd('/')
+    }
+    return clean
+  }
+
   suspend fun generateCompletion(
       baseUrl: String,
       apiKey: String,
@@ -38,7 +52,7 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
       allowInsecureLocalTestUrl: Boolean = false,
   ): AiCompletionResult =
       withContext(Dispatchers.IO) {
-        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanBase = normalizeBaseUrl(baseUrl)
         if (!allowInsecureLocalTestUrl) {
           when (val check = UrlAndHostValidator.validateHttpsEndpoint(cleanBase)) {
             is UrlValidationResult.Invalid -> {
@@ -50,16 +64,15 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
             is UrlValidationResult.Valid -> Unit
           }
         }
-        if (apiKey.isBlank()) {
+        val cleanKey = sanitizeKey(apiKey)
+        if (cleanKey.isBlank()) {
           return@withContext AiCompletionResult.Failure(
-              message = "$providerName API key is missing. Configure it in API Marketplace.",
+              message = "$providerName API key is missing. Configure it in APIs.",
               providerId = providerId,
           )
         }
 
-        val endpoint =
-            if (cleanBase.endsWith("/chat/completions")) cleanBase
-            else "$cleanBase/chat/completions"
+        val endpoint = "$cleanBase/chat/completions"
 
         val msgArray = JSONArray()
         if (!systemPrompt.isNullOrBlank()) {
@@ -93,9 +106,9 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
         val headerName = customHeaderName.trim().ifBlank { "Authorization" }
         val headerValue =
             if (headerName.equals("Authorization", ignoreCase = true)) {
-              "Bearer ${apiKey.trim()}"
+              "Bearer $cleanKey"
             } else {
-              apiKey.trim()
+              cleanKey
             }
 
         val reqBuilder =
@@ -174,7 +187,7 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
               }
         } catch (e: Exception) {
           AiCompletionResult.Failure(
-              message = "$providerName network error: ${e.localizedMessage ?: "connection failed"}",
+              message = "$providerName network error (${e.javaClass.simpleName}): ${e.localizedMessage ?: "connection failed"}",
               isRetryable = true,
               providerId = providerId,
           )
@@ -188,20 +201,21 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
       allowInsecureLocalTestUrl: Boolean = false,
   ): Result<List<AiModelInfo>> =
       withContext(Dispatchers.IO) {
-        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanBase = normalizeBaseUrl(baseUrl)
         if (!allowInsecureLocalTestUrl) {
           when (val check = UrlAndHostValidator.validateHttpsEndpoint(cleanBase)) {
             is UrlValidationResult.Invalid -> return@withContext Result.failure(IllegalArgumentException(check.reason))
             is UrlValidationResult.Valid -> Unit
           }
         }
+        val cleanKey = sanitizeKey(apiKey)
         val endpoint = "$cleanBase/models"
         val headerName = customHeaderName.trim().ifBlank { "Authorization" }
         val reqBuilder = Request.Builder().url(endpoint).get()
-        if (apiKey.isNotBlank()) {
+        if (cleanKey.isNotEmpty()) {
           val value =
-              if (headerName.equals("Authorization", ignoreCase = true)) "Bearer ${apiKey.trim()}"
-              else apiKey.trim()
+              if (headerName.equals("Authorization", ignoreCase = true)) "Bearer $cleanKey"
+              else cleanKey
           reqBuilder.header(headerName, value)
         }
         try {
@@ -228,13 +242,19 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
                 val obj = entry as? JSONObject
                 val rawId =
                     when {
-                      obj != null -> obj.optString("id", "").ifBlank { obj.optString("name", "") }.trim()
+                      obj != null -> {
+                        if (!obj.isNull("id")) obj.optString("id", "").trim()
+                        else if (!obj.isNull("name")) obj.optString("name", "").trim()
+                        else ""
+                      }
                       entry is String -> entry.trim()
                       else -> ""
                     }
                 val id = rawId.removePrefix("models/")
                 if (id.isNotEmpty() && seen.add(id)) {
-                  val name = obj?.optString("name", id)?.ifBlank { id } ?: id
+                  val name =
+                      if (obj != null && !obj.isNull("name")) obj.optString("name", id).ifBlank { id }
+                      else id
                   add(AiModelInfo(id = id, displayName = name))
                 }
               }
@@ -242,7 +262,9 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
             Result.success(list)
           }
         } catch (e: Exception) {
-          Result.failure(e)
+          Result.failure(
+              IllegalStateException("${e.javaClass.simpleName}: ${e.localizedMessage ?: "Failed to load models"}")
+          )
         }
       }
 
@@ -278,7 +300,8 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
     return when (code) {
       400 -> "$provider invalid request (HTTP 400): ${detail.ifBlank { "check model ID/format" }}"
       401,
-      403 -> "$provider authentication failed (HTTP $code): verify API key."
+      403 -> "$provider auth failed (HTTP $code): ${detail.ifBlank { "verify API key" }}"
+      404 -> "$provider endpoint not found (HTTP 404): verify Base URL."
       429 -> "$provider rate limit exceeded (HTTP 429)."
       503,
       504 -> "$provider service unavailable (HTTP $code)."
