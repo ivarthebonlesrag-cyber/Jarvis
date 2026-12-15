@@ -39,6 +39,7 @@ class AiProviderGateway(
         invokeSingleProvider(
             provider = provider,
             apiKey = apiKey,
+            modelOverride = null,
             messages = listOf(AiChatMessage("user", prompt)),
             systemPrompt = "Follow the user prompt literally.",
             stream = false,
@@ -93,28 +94,83 @@ class AiProviderGateway(
     }
   }
 
+  fun pickTierModel(
+      provider: AiProviderEntity,
+      needStrong: Boolean,
+      smartRoutingEnabled: Boolean,
+  ): String {
+    if (!smartRoutingEnabled) return provider.defaultModel
+    val current = provider.defaultModel.trim()
+    val available =
+        provider.availableModelsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    return when (ProviderType.fromString(provider.providerType)) {
+      ProviderType.GEMINI -> {
+        if (!needStrong) {
+          if (current.contains("pro", ignoreCase = true)) {
+            available.firstOrNull { it == "gemini-2.5-flash" }
+                ?: available.firstOrNull { it.contains("flash", ignoreCase = true) && !it.contains("image") }
+                ?: "gemini-2.5-flash"
+          } else {
+            current
+          }
+        } else {
+          if (current.contains("flash", ignoreCase = true)) {
+            available.firstOrNull { it == "gemini-2.5-pro" }
+                ?: available.firstOrNull { it.contains("pro", ignoreCase = true) }
+                ?: current
+          } else {
+            current
+          }
+        }
+      }
+      ProviderType.OPENROUTER -> {
+        if (!needStrong && (current.contains("opus", true) || current.contains("pro", true))) {
+          available.firstOrNull { it == "google/gemini-2.5-flash" } ?: current
+        } else {
+          current
+        }
+      }
+      ProviderType.CUSTOM -> current
+    }
+  }
+
   suspend fun completeWithFailover(
       messages: List<AiChatMessage>,
       systemPrompt: String?,
       allowFallback: Boolean = true,
       preferredProviderId: String? = null,
+      leaderProviderId: String = "gemini_official",
+      needStrongModel: Boolean = false,
+      smartSpeedRouting: Boolean = true,
+      preferVisionLeader: Boolean = false,
       stream: Boolean = true,
       onStreamDelta: ((String) -> Unit)? = null,
   ): AiCompletionResult {
     val all = repository.getAllProviders().filter { it.enabled }
     if (all.isEmpty()) {
-      return AiCompletionResult.Failure("No enabled AI providers configured in API Marketplace.")
+      return AiCompletionResult.Failure("No enabled AI providers configured in APIs.")
     }
 
-    val primary =
-        (preferredProviderId?.let { id -> all.firstOrNull { it.id == id } }
+    val geminiProvider = all.firstOrNull { it.id == "gemini_official" || it.providerType == "GEMINI" }
+    val geminiKey = geminiProvider?.let { repository.getApiKey(it.id).orEmpty() }.orEmpty()
+
+    val leader =
+        all.firstOrNull { it.id == leaderProviderId }
             ?: all.firstOrNull { it.isDefault }
-            ?: all.first())
+            ?: all.first()
+
+    val primary =
+        when {
+          preferVisionLeader && geminiProvider != null && geminiKey.isNotBlank() -> geminiProvider
+          preferredProviderId != null -> all.firstOrNull { it.id == preferredProviderId } ?: leader
+          else -> leader
+        }
 
     val primaryKey = repository.getApiKey(primary.id).orEmpty()
     val candidates = buildList {
       if (primaryKey.isNotBlank()) add(primary to primaryKey)
-      if (allowFallback) {
+      if (allowFallback || primaryKey.isBlank()) {
         val orderedSecondaries =
             all.filter { it.id != primary.id }
                 .sortedByDescending { it.isFallback }
@@ -129,16 +185,18 @@ class AiProviderGateway(
 
     if (candidates.isEmpty()) {
       return AiCompletionResult.Failure(
-          "No API key configured for ${primary.name}. Open API Marketplace to enter a valid API key."
+          "No API key configured for ${primary.name}. Open APIs to enter a valid API key."
       )
     }
 
     var lastFailure: AiCompletionResult.Failure? = null
     candidates.forEachIndexed { index, (provider, apiKey) ->
+      val chosenModel = pickTierModel(provider, needStrong = needStrongModel, smartRoutingEnabled = smartSpeedRouting)
       val result =
           invokeSingleProvider(
               provider = provider,
               apiKey = apiKey,
+              modelOverride = chosenModel,
               messages = messages,
               systemPrompt = systemPrompt,
               stream = stream,
@@ -146,11 +204,11 @@ class AiProviderGateway(
           )
       when (result) {
         is AiCompletionResult.Success -> {
-          return result.copy(usedFallback = index > 0)
+          return result.copy(usedFallback = index > 0 || (primary.id != leader.id && primaryKey.isBlank()))
         }
         is AiCompletionResult.Failure -> {
           lastFailure = result
-          if (!allowFallback) return result
+          if (!allowFallback && primaryKey.isNotBlank()) return result
         }
       }
     }
@@ -161,17 +219,19 @@ class AiProviderGateway(
   private suspend fun invokeSingleProvider(
       provider: AiProviderEntity,
       apiKey: String,
+      modelOverride: String?,
       messages: List<AiChatMessage>,
       systemPrompt: String?,
       stream: Boolean,
       onStreamDelta: ((String) -> Unit)?,
   ): AiCompletionResult {
+    val activeModel = modelOverride?.takeIf { it.isNotBlank() } ?: provider.defaultModel
     return when (ProviderType.fromString(provider.providerType)) {
       ProviderType.GEMINI ->
           geminiClient.generateCompletion(
               baseUrl = provider.baseUrl,
               apiKey = apiKey,
-              model = provider.defaultModel,
+              model = activeModel,
               messages = messages,
               systemPrompt = systemPrompt,
               providerId = provider.id,
@@ -184,7 +244,7 @@ class AiProviderGateway(
           openAiClient.generateCompletion(
               baseUrl = provider.baseUrl,
               apiKey = apiKey,
-              model = provider.defaultModel,
+              model = activeModel,
               messages = messages,
               systemPrompt = systemPrompt,
               providerId = provider.id,
@@ -199,7 +259,7 @@ class AiProviderGateway(
           openAiClient.generateCompletion(
               baseUrl = provider.baseUrl,
               apiKey = apiKey,
-              model = provider.defaultModel,
+              model = activeModel,
               messages = messages,
               systemPrompt = systemPrompt,
               providerId = provider.id,

@@ -86,10 +86,12 @@ private val LightColorScheme =
         onErrorContainer = KaldaErrorLight,
     )
 
+const val KALDA_TRANSITION_MS = 200
+
 private val KaldaShapes =
     Shapes(
         small = RoundedCornerShape(8.dp),
-        medium = RoundedCornerShape(12.dp),
+        medium = RoundedCornerShape(16.dp),
         large = RoundedCornerShape(16.dp),
     )
 

@@ -59,6 +59,14 @@ class SecurityAndValidationTest {
         )
     assertTrue(confirmed is ActionValidationResult.Allowed)
     assertEquals(ToolName.INPUT_TEXT, (confirmed as ActionValidationResult.Allowed).action.tool)
+
+    assertTrue(ToolRegistry.validateRawToolCall("double_tap", target = "#3") is ActionValidationResult.Allowed)
+    assertTrue(ToolRegistry.validateRawToolCall("drag", target = "#1", text = "#4") is ActionValidationResult.Allowed)
+    assertTrue(ToolRegistry.validateRawToolCall("drag", target = "#1", text = "") is ActionValidationResult.Rejected)
+    assertTrue(ToolRegistry.validateRawToolCall("clear_text", target = "Search") is ActionValidationResult.Allowed)
+    assertTrue(ToolRegistry.validateRawToolCall("press_enter") is ActionValidationResult.Allowed)
+    assertTrue(ToolRegistry.validateRawToolCall("open_recents") is ActionValidationResult.Allowed)
+    assertTrue(ToolRegistry.validateRawToolCall("open_notifications") is ActionValidationResult.Allowed)
   }
 
   @Test

@@ -23,6 +23,9 @@ class KaldaRepository(
   val allTaskSteps: Flow<List<TaskStepEntity>> = taskDao.observeAllSteps()
   val providers: Flow<List<AiProviderEntity>> = providerDao.observeProviders()
 
+  fun observeStepsForTask(taskRunId: String): Flow<List<TaskStepEntity>> =
+      taskDao.observeStepsForTask(taskRunId)
+
   fun observeMessages(conversationId: String): Flow<List<MessageEntity>> =
       conversationDao.observeMessages(conversationId)
 

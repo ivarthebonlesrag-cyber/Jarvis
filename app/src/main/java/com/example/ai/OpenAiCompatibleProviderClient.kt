@@ -87,7 +87,30 @@ class OpenAiCompatibleProviderClient(private val httpClient: OkHttpClient) {
           msgArray.put(
               JSONObject().apply {
                 put("role", if (msg.role == "model") "assistant" else msg.role)
-                put("content", msg.content)
+                if (!msg.imageBase64.isNullOrBlank()) {
+                  put(
+                      "content",
+                      JSONArray().apply {
+                        put(
+                            JSONObject().apply {
+                              put("type", "text")
+                              put("text", msg.content)
+                            }
+                        )
+                        put(
+                            JSONObject().apply {
+                              put("type", "image_url")
+                              put(
+                                  "image_url",
+                                  JSONObject().put("url", "data:image/jpeg;base64,${msg.imageBase64}"),
+                              )
+                            }
+                        )
+                      },
+                  )
+                } else {
+                  put("content", msg.content)
+                }
               }
           )
         }

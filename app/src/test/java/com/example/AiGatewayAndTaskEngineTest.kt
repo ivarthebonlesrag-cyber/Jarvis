@@ -255,6 +255,11 @@ class AiGatewayAndTaskEngineTest {
             return AccessibilityActionResult.Success("Entered $text")
           }
 
+          override suspend fun pressEnter(targetQuery: String): AccessibilityActionResult {
+            events.add("enter")
+            return AccessibilityActionResult.Success("Pressed Enter")
+          }
+
           override suspend fun scroll(direction: String): AccessibilityActionResult {
             events.add("scroll:$direction")
             return AccessibilityActionResult.Success("Scrolled $direction")
@@ -392,12 +397,16 @@ class AiGatewayAndTaskEngineTest {
                   val escaped = org.json.JSONObject.quote(replyPayload)
                   val responseJson =
                       """{"candidates":[{"content":{"parts":[{"text":$escaped}]}}]}"""
+                  val isSse = req.url.toString().contains("alt=sse")
+                  val wireBody = if (isSse) "data: $responseJson\n\n" else responseJson
+                  val wireMedia =
+                      (if (isSse) "text/event-stream" else "application/json").toMediaType()
                   Response.Builder()
                       .request(req)
                       .protocol(Protocol.HTTP_1_1)
                       .code(200)
                       .message("OK")
-                      .body(responseJson.toResponseBody("application/json".toMediaType()))
+                      .body(wireBody.toResponseBody(wireMedia))
                       .build()
                 }
                 .build()
@@ -480,5 +489,284 @@ class AiGatewayAndTaskEngineTest {
         assertTrue(sawScreenNodeInTurn2)
         assertTrue(events.contains("openApp:chrome"))
         assertTrue(events.contains("click:Latest Song - Artist Official"))
+      }
+
+  @Test
+  fun `entering openrouter key after gemini preserves gemini leader and smart routing uses fast then strong when stuck`() =
+      runTest {
+        repository.ensureSeededDefaults()
+        // Save Gemini first, then save OpenRouter preserving existing isDefault (like MarketplaceScreen does)
+        val gemini = repository.getProviderById("gemini_official")!!
+        repository.saveProvider(gemini.copy(defaultModel = "gemini-2.5-pro"), newApiKey = "gem-key-1")
+        val openRouter = repository.getProviderById("openrouter_official")!!
+        repository.saveProvider(openRouter.copy(isDefault = false), newApiKey = "or-key-2")
+
+        val requestedUrls = mutableListOf<String>()
+        val mockHttp =
+            OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                  val url = chain.request().url.toString()
+                  requestedUrls.add(url)
+                  val replyPayload =
+                      if (requestedUrls.size == 1) {
+                        // Fail first click so turn 2 detects stuck & escalates to pro
+                        """{"done":false,"reply":"Clicking missing target","actions":[{"tool":"click_element","target":"#99"}]}"""
+                      } else {
+                        """{"done":true,"reply":"Done after escalation","actions":[]}"""
+                      }
+                  val escaped = org.json.JSONObject.quote(replyPayload)
+                  val responseJson =
+                      """{"candidates":[{"content":{"parts":[{"text":$escaped}]}}]}"""
+                  val isSse = url.contains("alt=sse")
+                  val wireBody = if (isSse) "data: $responseJson\n\n" else responseJson
+                  val wireMedia =
+                      (if (isSse) "text/event-stream" else "application/json").toMediaType()
+                  Response.Builder()
+                      .request(chain.request())
+                      .protocol(Protocol.HTTP_1_1)
+                      .code(200)
+                      .message("OK")
+                      .body(wireBody.toResponseBody(wireMedia))
+                      .build()
+                }
+                .build()
+
+        val failingPerformer =
+            object : AccessibilityActionPerformer {
+              override suspend fun clickElement(query: String) =
+                  AccessibilityActionResult.Failed("Element '$query' not found")
+              override suspend fun longClickElement(query: String) = AccessibilityActionResult.Failed("no")
+              override suspend fun inputText(targetQuery: String, text: String) = AccessibilityActionResult.Failed("no")
+              override suspend fun scroll(direction: String) = AccessibilityActionResult.Success("Scrolled")
+              override suspend fun swipe(direction: String) = AccessibilityActionResult.Success("Swiped")
+              override suspend fun goBack() = AccessibilityActionResult.Success("Back")
+              override suspend fun goHome() = AccessibilityActionResult.Success("Home")
+              override suspend fun openApp(appNameOrPackage: String) = AccessibilityActionResult.Success("Opened")
+              override suspend fun openUrl(httpsUrl: String) = AccessibilityActionResult.Success("Opened")
+              override suspend fun readScreen() =
+                  AccessibilitySnapshot(
+                      isServiceConnected = true,
+                      activePackage = "com.android.settings",
+                      windowTitle = "Settings",
+                      nodes = emptyList(),
+                      annotatedScreenshotBase64 = "ZmFrZV9qcGVn",
+                  )
+            }
+
+        val gateway = AiProviderGateway(repository, httpClient = mockHttp)
+        val engine = AutonomousTaskEngine(context, repository, gateway)
+        val outcome =
+            engine.executeUserCommand(
+                command = "find hidden setting",
+                conversationId = "default_session",
+                allowFallback = true,
+                leaderProviderId = "gemini_official",
+                smartSpeedRouting = true,
+                performerOverride = failingPerformer,
+            )
+
+        assertEquals("COMPLETED", outcome.status)
+        // Both turns went to Gemini (not OpenRouter!) even though OpenRouter key was saved after Gemini
+        assertTrue(requestedUrls.all { it.contains("generativelanguage.googleapis.com") })
+        // Turn 1 used fast model (gemini-2.5-flash), Turn 2 escalated to strong model (gemini-2.5-pro)
+        assertTrue(requestedUrls[0].contains("gemini-2.5-flash"))
+        assertTrue(requestedUrls[1].contains("gemini-2.5-pro"))
+      }
+
+  @Test
+  fun `scenarios suite - open chrome search, play youtube song, toggle settings switch, and scroll until found`() =
+      runTest {
+        repository.ensureSeededDefaults()
+        val gemini = repository.getProviderById("gemini_official")!!
+        repository.saveProvider(gemini, newApiKey = "gem-suite-key")
+
+        var currentAppPkg = "com.kalda.ai"
+        var currentTitle = "KALDA AI"
+        var currentUrl = ""
+        var wifiChecked = false
+        var scrollSteps = 0
+        val events = mutableListOf<String>()
+
+        val suitePerformer =
+            object : AccessibilityActionPerformer {
+              override suspend fun clickElement(query: String): AccessibilityActionResult {
+                events.add("click:$query")
+                return when {
+                  query == "#1" || query.contains("Wi-Fi", true) -> {
+                    wifiChecked = !wifiChecked
+                    AccessibilityActionResult.Success("Toggled Wi-Fi to $wifiChecked")
+                  }
+                  query.contains("Blinding Lights", true) -> {
+                    currentTitle = "Playing: Blinding Lights"
+                    AccessibilityActionResult.Success("Started playing Blinding Lights")
+                  }
+                  else -> AccessibilityActionResult.Success("Clicked $query")
+                }
+              }
+
+              override suspend fun longClickElement(query: String) = AccessibilityActionResult.Success("LongClick")
+              override suspend fun inputText(targetQuery: String, text: String): AccessibilityActionResult {
+                events.add("input:$targetQuery=$text")
+                return AccessibilityActionResult.Success("Typed $text")
+              }
+
+              override suspend fun pressEnter(targetQuery: String): AccessibilityActionResult {
+                events.add("enter")
+                return AccessibilityActionResult.Success("Pressed Enter")
+              }
+
+              override suspend fun scroll(direction: String): AccessibilityActionResult {
+                scrollSteps++
+                events.add("scroll:$direction")
+                return AccessibilityActionResult.Success("Scrolled $direction")
+              }
+
+              override suspend fun scrollUntilFound(direction: String, targetQuery: String): AccessibilityActionResult {
+                scrollSteps = 3
+                events.add("scrollUntil:$direction:$targetQuery")
+                return AccessibilityActionResult.Success("Found '$targetQuery' after 3 scroll(s).")
+              }
+
+              override suspend fun swipe(direction: String) = AccessibilityActionResult.Success("Swiped")
+              override suspend fun goBack() = AccessibilityActionResult.Success("Back")
+              override suspend fun goHome() = AccessibilityActionResult.Success("Home")
+
+              override suspend fun openApp(appNameOrPackage: String): AccessibilityActionResult {
+                events.add("openApp:$appNameOrPackage")
+                when (appNameOrPackage.lowercase()) {
+                  "youtube" -> {
+                    currentAppPkg = "com.google.android.youtube"
+                    currentTitle = "YouTube"
+                  }
+                  "settings" -> {
+                    currentAppPkg = "com.android.settings"
+                    currentTitle = "Network & internet"
+                  }
+                }
+                return AccessibilityActionResult.Success("Opened $appNameOrPackage")
+              }
+
+              override suspend fun openUrl(httpsUrl: String): AccessibilityActionResult {
+                events.add("openUrl:$httpsUrl")
+                currentAppPkg = "com.android.chrome"
+                currentUrl = httpsUrl
+                currentTitle = "Chrome Search"
+                return AccessibilityActionResult.Success("Opened $httpsUrl")
+              }
+
+              override suspend fun readScreen(): AccessibilitySnapshot {
+                val nodes =
+                    when (currentAppPkg) {
+                      "com.android.settings" ->
+                          listOf(
+                              ScreenNodeInfo(1, "wifi_switch", "Switch", "Wi-Fi", "", true, false, false, false, true, wifiChecked, "40,120,680,220")
+                          )
+                      "com.google.android.youtube" ->
+                          listOf(
+                              ScreenNodeInfo(1, "yt_search", "EditText", "Search", "", true, false, true, false, false, false, "40,80,680,150"),
+                              ScreenNodeInfo(2, "yt_song", "TextView", "Blinding Lights - Audio", "", true, false, false, false, false, false, "40,240,680,360"),
+                          )
+                      else ->
+                          listOf(
+                              ScreenNodeInfo(1, "url_bar", "EditText", currentUrl, "", true, false, true, false, false, false, "40,60,680,130")
+                          )
+                    }
+                return AccessibilitySnapshot(
+                    isServiceConnected = true,
+                    activePackage = currentAppPkg,
+                    windowTitle = currentTitle,
+                    currentUrl = currentUrl,
+                    nodes = nodes,
+                )
+              }
+            }
+
+        var scenarioCall = 0
+        val mockHttp =
+            OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                  scenarioCall++
+                  val bodyStr = okio.Buffer().also { chain.request().body?.writeTo(it) }.readUtf8()
+                  val replyPayload =
+                      when {
+                        bodyStr.contains("play a song", true) && !bodyStr.contains("Turn 1 result") ->
+                            """{"done":false,"reply":"Opening YouTube, searching and tapping song","actions":[{"tool":"open_app","target":"youtube"},{"tool":"input_text","target":"Search","text":"Blinding Lights"},{"tool":"press_enter"},{"tool":"click_element","target":"Blinding Lights - Audio"}]}"""
+                        bodyStr.contains("play a song", true) ->
+                            """{"done":true,"reply":"Playing Blinding Lights on YouTube","actions":[]}"""
+                        bodyStr.contains("toggle Wi-Fi", true) && !bodyStr.contains("Turn 1 result") ->
+                            """{"done":false,"reply":"Opening Settings and toggling Wi-Fi switch","actions":[{"tool":"open_app","target":"settings"},{"tool":"click_element","target":"#1"}]}"""
+                        bodyStr.contains("toggle Wi-Fi", true) -> {
+                          assertTrue(bodyStr.contains("checked"))
+                          """{"done":true,"reply":"Wi-Fi switch toggled on","actions":[]}"""
+                        }
+                        bodyStr.contains("scroll down until Privacy", true) && !bodyStr.contains("Turn 1 result") ->
+                            """{"done":false,"reply":"Scrolling until Privacy appears","actions":[{"tool":"scroll","direction":"down","target":"Privacy"}]}"""
+                        else ->
+                            """{"done":true,"reply":"Found Privacy section","actions":[]}"""
+                      }
+                  val escaped = org.json.JSONObject.quote(replyPayload)
+                  val responseJson =
+                      """{"candidates":[{"content":{"parts":[{"text":$escaped}]}}]}"""
+                  val isSse = chain.request().url.toString().contains("alt=sse")
+                  val wireBody = if (isSse) "data: $responseJson\n\n" else responseJson
+                  val wireMedia =
+                      (if (isSse) "text/event-stream" else "application/json").toMediaType()
+                  Response.Builder()
+                      .request(chain.request())
+                      .protocol(Protocol.HTTP_1_1)
+                      .code(200)
+                      .message("OK")
+                      .body(wireBody.toResponseBody(wireMedia))
+                      .build()
+                }
+                .build()
+
+        val engine = AutonomousTaskEngine(context, repository, AiProviderGateway(repository, mockHttp))
+
+        // 1. Open Chrome and search
+        val chromeOutcome =
+            engine.executeUserCommand(
+                command = "open chrome and search for Android Accessibility",
+                conversationId = "default_session",
+                allowFallback = false,
+                performerOverride = suitePerformer,
+            )
+        assertEquals("COMPLETED", chromeOutcome.status)
+        assertTrue(events.any { it.startsWith("openUrl:https://www.google.com/search") })
+        assertTrue((chromeOutcome.latencyMs ?: 0L) > 0L)
+
+        // 2. Open YouTube and play a song (batched 4 actions in 1 AI call!)
+        val ytOutcome =
+            engine.executeUserCommand(
+                command = "open YouTube and play a song",
+                conversationId = "default_session",
+                allowFallback = false,
+                performerOverride = suitePerformer,
+            )
+        assertEquals("COMPLETED", ytOutcome.status)
+        assertTrue(events.contains("click:Blinding Lights - Audio"))
+
+        // 3. Toggle a Settings switch and verify state change
+        val settingsOutcome =
+            engine.executeUserCommand(
+                command = "open Settings and toggle Wi-Fi switch",
+                conversationId = "default_session",
+                allowFallback = false,
+                performerOverride = suitePerformer,
+            )
+        assertEquals("COMPLETED", settingsOutcome.status)
+        assertTrue(wifiChecked)
+
+        // 4. Scroll a long page until target found
+        val scrollOutcome =
+            engine.executeUserCommand(
+                command = "scroll down until Privacy is visible",
+                conversationId = "default_session",
+                allowFallback = false,
+                performerOverride = suitePerformer,
+            )
+        assertEquals("COMPLETED", scrollOutcome.status)
+        assertEquals(3, scrollSteps)
+        assertTrue(events.contains("scrollUntil:down:Privacy"))
       }
 }

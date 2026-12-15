@@ -8,6 +8,7 @@ import android.provider.Settings
 import com.example.accessibility.AccessibilityActionPerformer
 import com.example.accessibility.AccessibilityActionResult
 import com.example.accessibility.AccessibilityBridge
+import com.example.accessibility.AccessibilitySnapshot
 import com.example.ai.AiChatMessage
 import com.example.ai.AiCompletionResult
 import com.example.ai.AiProviderGateway
@@ -21,6 +22,7 @@ import com.example.security.ToolRegistry
 import com.example.security.UrlAndHostValidator
 import com.example.security.UrlValidationResult
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -28,7 +30,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,7 +78,8 @@ class AutonomousTaskEngine(
     private val customInstructionsProvider: () -> String = { "" },
 ) {
   companion object {
-    private const val MAX_AI_TURNS = 6
+    private const val MAX_AI_TURNS = 15
+    private const val MAX_ACTIONS_PER_TURN = 5
     private val DIRECT_APP_PACKAGES =
         mapOf(
             "chrome" to "com.android.chrome",
@@ -143,102 +148,111 @@ class AutonomousTaskEngine(
     if (lower == "go home" || lower == "home screen") {
       return listOf(AgentAction(ToolName.GO_HOME))
     }
-    if (lower.startsWith("scroll down")) {
-      return listOf(AgentAction(ToolName.SCROLL, direction = "down"))
+    if (lower == "open recents" || lower == "recents" || lower == "recent apps") {
+      return listOf(AgentAction(ToolName.OPEN_RECENTS))
     }
-    if (lower.startsWith("scroll up")) {
-      return listOf(AgentAction(ToolName.SCROLL, direction = "up"))
+    if (lower == "open notifications" || lower == "notifications" || lower == "show notifications") {
+      return listOf(AgentAction(ToolName.OPEN_NOTIFICATIONS))
     }
-    if (lower.startsWith("swipe ")) {
-      val dir = lower.removePrefix("swipe ").trim().split(" ").firstOrNull() ?: "down"
-      return listOf(AgentAction(ToolName.SWIPE, direction = dir))
+    if (lower == "scroll down" || lower == "scroll up" || lower == "scroll left" || lower == "scroll right") {
+      return listOf(AgentAction(ToolName.SCROLL, direction = lower.removePrefix("scroll ").trim()))
+    }
+    val swipeMatch = Regex("""^swipe\s+(up|down|left|right)$""", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+    if (swipeMatch != null) {
+      return listOf(AgentAction(ToolName.SWIPE, direction = swipeMatch.groupValues[1].lowercase()))
     }
     if (lower == "read the visible page" || lower == "read screen" || lower == "observe screen") {
       return listOf(AgentAction(ToolName.READ_SCREEN))
     }
     if (lower == "open settings" || lower == "open android settings") {
-      return listOf(AgentAction(ToolName.OPEN_APP, target = "settings"))
+      return listOf(AgentAction(ToolName.OPEN_APP, target = "settings", expectedResult = "Settings screen visible"))
     }
 
-    // "Open Chrome and visit https://openrouter.ai"
-    val visitRegex = Regex("""open\s+chrome\s+and\s+visit\s+(\S+)""", RegexOption.IGNORE_CASE)
-    visitRegex.find(trimmed)?.let { match ->
+    // Direct pattern: "Open Chrome and visit https://openrouter.ai" (uses event-driven settle, no fixed wait)
+    val visitRegex = Regex("""^open\s+chrome\s+and\s+visit\s+(\S+)$""", RegexOption.IGNORE_CASE)
+    visitRegex.matchEntire(trimmed)?.let { match ->
       val url = match.groupValues[1].trim().trimEnd('.', ',')
       return listOf(
-          AgentAction(ToolName.OPEN_APP, target = "chrome"),
-          AgentAction(ToolName.WAIT, durationMs = 600L),
-          AgentAction(ToolName.OPEN_URL, target = url),
+          AgentAction(ToolName.OPEN_URL, target = url, expectedResult = url),
           AgentAction(ToolName.READ_SCREEN),
       )
     }
 
-    // "Open Chrome/Google and search for <query>"
+    // Direct pattern: "Open Chrome/Google and search for <query>"
     val webSearchRegex =
         Regex(
-            """open\s+(?:chrome|google)\s+and\s+search(?:\s+for)?\s+(.+)""",
+            """^open\s+(?:chrome|google)\s+and\s+search(?:\s+for)?\s+(.+)$""",
             RegexOption.IGNORE_CASE,
         )
-    webSearchRegex.find(trimmed)?.let { match ->
+    webSearchRegex.matchEntire(trimmed)?.let { match ->
       val query = match.groupValues[1].trim()
       val encoded = URLEncoder.encode(query, "UTF-8")
       return listOf(
-          AgentAction(ToolName.OPEN_URL, target = "https://www.google.com/search?q=$encoded"),
-          AgentAction(ToolName.WAIT, durationMs = 900L),
+          AgentAction(
+              ToolName.OPEN_URL,
+              target = "https://www.google.com/search?q=$encoded",
+              expectedResult = query,
+          ),
           AgentAction(ToolName.READ_SCREEN),
       )
     }
 
-    // "Open YouTube and search for The Weeknd"
+    // Direct pattern: "Open YouTube and search for <query>"
     val ytSearchRegex =
-        Regex("""open\s+youtube\s+and\s+search(?:\s+for)?\s+(.+)""", RegexOption.IGNORE_CASE)
-    ytSearchRegex.find(trimmed)?.let { match ->
+        Regex("""^open\s+youtube\s+and\s+search(?:\s+for)?\s+(.+)$""", RegexOption.IGNORE_CASE)
+    ytSearchRegex.matchEntire(trimmed)?.let { match ->
       val query = match.groupValues[1].trim()
       return listOf(
           AgentAction(ToolName.OPEN_APP, target = "youtube"),
-          AgentAction(ToolName.WAIT, durationMs = 1100L),
           AgentAction(ToolName.CLICK_ELEMENT, target = "Search"),
-          AgentAction(ToolName.WAIT, durationMs = 450L),
           AgentAction(ToolName.INPUT_TEXT, target = "Search", text = query),
-          AgentAction(ToolName.CLICK_ELEMENT, target = "Search"),
+          AgentAction(ToolName.PRESS_ENTER, target = "Search"),
           AgentAction(ToolName.READ_SCREEN),
       )
     }
 
-    if (lower == "open chrome" || lower == "open google chrome") {
-      return listOf(AgentAction(ToolName.OPEN_APP, target = "chrome"))
-    }
-    if (lower == "open google" || lower == "open google app") {
-      return listOf(AgentAction(ToolName.OPEN_APP, target = "google"))
-    }
-    if (lower == "open youtube") {
-      return listOf(AgentAction(ToolName.OPEN_APP, target = "youtube"))
-    }
-    if (lower == "open spotify") {
-      return listOf(AgentAction(ToolName.OPEN_APP, target = "spotify"))
-    }
-
-    // Generic "visit https://..." or "open https://..."
-    val urlOnlyRegex = Regex("""(?:visit|open)\s+(https?://\S+)""", RegexOption.IGNORE_CASE)
-    urlOnlyRegex.find(trimmed)?.let { match ->
-      return listOf(
-          AgentAction(ToolName.OPEN_URL, target = match.groupValues[1].trim().trimEnd('.', ',')),
-          AgentAction(ToolName.READ_SCREEN),
-      )
-    }
-
-    // Generic "click <target>"
-    if (lower.startsWith("click ") || lower.startsWith("tap ")) {
-      val target = trimmed.substringAfter(" ").trim()
-      if (target.isNotEmpty()) {
-        return listOf(AgentAction(ToolName.CLICK_ELEMENT, target = target))
+    // Single-app direct launches
+    if (!lower.contains(" and ") && !lower.contains(" then ")) {
+      if (lower == "open chrome" || lower == "open google chrome") {
+        return listOf(AgentAction(ToolName.OPEN_APP, target = "chrome"))
       }
-    }
+      if (lower == "open google" || lower == "open google app") {
+        return listOf(AgentAction(ToolName.OPEN_APP, target = "google"))
+      }
+      if (lower == "open youtube") {
+        return listOf(AgentAction(ToolName.OPEN_APP, target = "youtube"))
+      }
+      if (lower == "open spotify") {
+        return listOf(AgentAction(ToolName.OPEN_APP, target = "spotify"))
+      }
 
-    // Generic "type <text>"
-    if (lower.startsWith("type ") || lower.startsWith("enter ")) {
-      val value = trimmed.substringAfter(" ").trim()
-      if (value.isNotEmpty()) {
-        return listOf(AgentAction(ToolName.INPUT_TEXT, target = "", text = value))
+      // Direct URL or bare domain (e.g. "open https://qwen.ai" or "open qwen.ai")
+      val urlOnlyRegex =
+          Regex("""^(?:visit|open)\s+((?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?)$""", RegexOption.IGNORE_CASE)
+      urlOnlyRegex.matchEntire(trimmed)?.let { match ->
+        val raw = match.groupValues[1].trim().trimEnd('.', ',')
+        val fullUrl = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) raw else "https://$raw"
+        return listOf(
+            AgentAction(ToolName.OPEN_URL, target = fullUrl, expectedResult = raw.removePrefix("https://").removePrefix("http://")),
+            AgentAction(ToolName.READ_SCREEN),
+        )
+      }
+
+      // Generic single "click <target>" / "tap <target>" / "double tap <target>" / "clear <target>"
+      if (lower.startsWith("double tap ")) {
+        val target = trimmed.substringAfter("tap ").trim()
+        if (target.isNotEmpty()) return listOf(AgentAction(ToolName.DOUBLE_TAP, target = target))
+      }
+      if (lower.startsWith("click ") || lower.startsWith("tap ")) {
+        val target = trimmed.substringAfter(" ").trim()
+        if (target.isNotEmpty()) return listOf(AgentAction(ToolName.CLICK_ELEMENT, target = target))
+      }
+      if (lower.startsWith("clear ")) {
+        val target = trimmed.substringAfter(" ").trim()
+        return listOf(AgentAction(ToolName.CLEAR_TEXT, target = target))
+      }
+      if (lower == "press enter" || lower == "hit enter") {
+        return listOf(AgentAction(ToolName.PRESS_ENTER))
       }
     }
 
@@ -250,6 +264,8 @@ class AutonomousTaskEngine(
       conversationId: String,
       allowFallback: Boolean,
       preferredProviderId: String? = null,
+      leaderProviderId: String = "gemini_official",
+      smartSpeedRouting: Boolean = true,
       performerOverride: AccessibilityActionPerformer? = null,
       onStreamingReply: ((String) -> Unit)? = null,
   ): TaskOutcome {
@@ -283,13 +299,31 @@ class AutonomousTaskEngine(
       activeJob.set(currentJob)
 
       if (directPlan != null) {
-        executeActionSequence(
-            taskRunId = taskRunId,
-            command = cleanCmd,
-            actions = directPlan,
-            performerOverride = performerOverride,
-            startedAt = startedAt,
+        val outcome =
+            executeActionSequence(
+                taskRunId = taskRunId,
+                command = cleanCmd,
+                actions = directPlan,
+                performerOverride = performerOverride,
+                startedAt = startedAt,
+                finalizeRun = false,
+            )
+        val totalMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        val summaryWithTime = "${outcome.summary}\nTotal: ${formatDuration(totalMs)}"
+        repository.saveTaskRun(
+            TaskRunEntity(
+                id = taskRunId,
+                command = cleanCmd,
+                status = outcome.status,
+                summary = summaryWithTime.take(400),
+                startedAt = startedAt,
+                finishedAt = System.currentTimeMillis(),
+            )
         )
+        if (outcome.status != "AWAITING_CONFIRMATION") {
+          _state.value = TaskExecutionState.Completed(taskRunId, summaryWithTime)
+        }
+        outcome.copy(summary = summaryWithTime, latencyMs = totalMs)
       } else {
         executeAiAssistedCommand(
             taskRunId = taskRunId,
@@ -297,18 +331,21 @@ class AutonomousTaskEngine(
             conversationId = conversationId,
             allowFallback = allowFallback,
             preferredProviderId = preferredProviderId,
+            leaderProviderId = leaderProviderId,
+            smartSpeedRouting = smartSpeedRouting,
             performerOverride = performerOverride,
             startedAt = startedAt,
             onStreamingReply = onStreamingReply,
         )
       }
     } catch (e: CancellationException) {
+      val totalMs = System.currentTimeMillis() - startedAt
       repository.saveTaskRun(
           TaskRunEntity(
               id = taskRunId,
               command = cleanCmd,
               status = "CANCELLED",
-              summary = "Task cancelled.",
+              summary = "Task cancelled after ${formatDuration(totalMs)}.",
               startedAt = startedAt,
               finishedAt = System.currentTimeMillis(),
           )
@@ -317,18 +354,20 @@ class AutonomousTaskEngine(
       throw e
     } catch (e: Exception) {
       val msg = e.localizedMessage ?: "Task execution error."
+      val totalMs = System.currentTimeMillis() - startedAt
+      val fullMsg = "$msg (${formatDuration(totalMs)})"
       repository.saveTaskRun(
           TaskRunEntity(
               id = taskRunId,
               command = cleanCmd,
               status = "FAILED",
-              summary = msg,
+              summary = fullMsg.take(400),
               startedAt = startedAt,
               finishedAt = System.currentTimeMillis(),
           )
       )
-      _state.value = TaskExecutionState.Error(msg)
-      TaskOutcome(taskRunId, "FAILED", msg)
+      _state.value = TaskExecutionState.Error(fullMsg)
+      TaskOutcome(taskRunId, "FAILED", fullMsg, latencyMs = totalMs)
     } finally {
       activeJob.set(null)
       activeTaskId.set(null)
@@ -347,6 +386,7 @@ class AutonomousTaskEngine(
     val performer = performerOverride ?: AccessibilityBridge.getPerformer()
     val logs = mutableListOf<String>()
     var stoppedForConfirmation = false
+    var hadFailure = false
 
     repository.saveTaskRun(
         TaskRunEntity(
@@ -359,25 +399,31 @@ class AutonomousTaskEngine(
     )
 
     for ((index, rawAction) in actions.withIndex()) {
+      currentCoroutineContext().ensureActive()
       val stepIdx = stepOffset + index
+      val stepStart = System.currentTimeMillis()
       val validation = ToolRegistry.validateAction(rawAction)
       when (validation) {
         is ActionValidationResult.Rejected -> {
-          val step =
+          val stepDuration = (System.currentTimeMillis() - stepStart).coerceAtLeast(1L)
+          repository.saveTaskStep(
               TaskStepEntity(
                   id = UUID.randomUUID().toString(),
                   taskRunId = taskRunId,
                   stepIndex = stepIdx,
                   toolName = rawAction.tool.wireName,
                   target = rawAction.target,
-                  detail = "Blocked by security policy: ${validation.reason}",
+                  detail = "Blocked: ${validation.reason}",
                   status = "FAILED",
+                  latencyMs = stepDuration,
               )
-          repository.saveTaskStep(step)
+          )
           logs.add("Blocked ${rawAction.tool.wireName}: ${validation.reason}")
+          hadFailure = true
           break
         }
         is ActionValidationResult.NeedsConfirmation -> {
+          val stepDuration = (System.currentTimeMillis() - stepStart).coerceAtLeast(1L)
           repository.saveTaskStep(
               TaskStepEntity(
                   id = UUID.randomUUID().toString(),
@@ -387,6 +433,7 @@ class AutonomousTaskEngine(
                   target = rawAction.target,
                   detail = validation.reason,
                   status = "NEEDS_CONFIRMATION",
+                  latencyMs = stepDuration,
               )
           )
           _state.value =
@@ -408,15 +455,25 @@ class AutonomousTaskEngine(
                   currentStep = "${action.tool.wireName} ${action.target}".trim(),
               )
 
-          // If READ_SCREEN follows an already-successful launch step while Accessibility is off, keep the launch successful
           val stepOutcome =
               if (action.tool == ToolName.READ_SCREEN && performer == null && logs.isNotEmpty()) {
                 true to
-                    "App/page opened. Enable KALDA AI Accessibility Service in Settings if you want live node reading & auto-tap."
+                    "App/page opened. Enable KALDA AI Accessibility Service in Settings for live node reading."
               } else {
                 executeSingleAllowedAction(action, performer)
               }
 
+          // Event-driven UI settle between batched actions (never after READ_SCREEN or STOP_TASK)
+          val shouldSettleAfter =
+              stepOutcome.first &&
+                  performer != null &&
+                  index < actions.lastIndex &&
+                  action.tool !in setOf(ToolName.READ_SCREEN, ToolName.WAIT, ToolName.STOP_TASK)
+          if (shouldSettleAfter) {
+            performer?.awaitUiSettle(quietMs = 300L, maxTimeoutMs = 2_000L)
+          }
+
+          val stepDuration = (System.currentTimeMillis() - stepStart).coerceAtLeast(1L)
           val stepStatus = if (stepOutcome.first) "SUCCESS" else "FAILED"
           repository.saveTaskStep(
               TaskStepEntity(
@@ -427,39 +484,33 @@ class AutonomousTaskEngine(
                   target = action.target,
                   detail = stepOutcome.second,
                   status = stepStatus,
+                  latencyMs = stepDuration,
               )
           )
-          logs.add(stepOutcome.second)
-          if (!stepOutcome.first) break
+          logs.add("${stepOutcome.second} (${stepDuration}ms)")
+          if (!stepOutcome.first) {
+            hadFailure = true
+            break
+          }
         }
       }
     }
 
-    val allSucceeded =
-        logs.isNotEmpty() &&
-            !stoppedForConfirmation &&
-            !logs.last().startsWith("Blocked") &&
-            !logs.last().startsWith("Stopped") &&
-            !logs.last().startsWith("Accessibility service is not active") &&
-            !logs.last().startsWith("Accessibility service inactive") &&
-            !logs.last().startsWith("Element '") &&
-            !logs.last().startsWith("No editable") &&
-            !logs.last().startsWith("Could not") &&
-            !logs.last().startsWith("App '")
     val summary = logs.joinToString("\n").ifBlank { "No steps executed." }
     val finalStatus =
         when {
           stoppedForConfirmation -> "AWAITING_CONFIRMATION"
-          allSucceeded -> "COMPLETED"
+          !hadFailure && logs.isNotEmpty() -> "COMPLETED"
           else -> "FAILED"
         }
     if (finalizeRun) {
+      val totalMs = System.currentTimeMillis() - startedAt
       repository.saveTaskRun(
           TaskRunEntity(
               id = taskRunId,
               command = command,
               status = finalStatus,
-              summary = summary,
+              summary = summary.take(400),
               startedAt = startedAt,
               finishedAt = System.currentTimeMillis(),
           )
@@ -467,6 +518,7 @@ class AutonomousTaskEngine(
       if (!stoppedForConfirmation) {
         _state.value = TaskExecutionState.Completed(taskRunId, summary)
       }
+      return TaskOutcome(taskRunId, finalStatus, summary, latencyMs = totalMs)
     }
     return TaskOutcome(taskRunId, finalStatus, summary)
   }
@@ -477,8 +529,14 @@ class AutonomousTaskEngine(
   ): Pair<Boolean, String> {
     return when (action.tool) {
       ToolName.WAIT -> {
-        delay(action.durationMs)
-        true to "Waited ${action.durationMs}ms for UI update."
+        val waitMs = action.durationMs.coerceIn(100L, 2_000L)
+        if (performer != null) {
+          val waited = performer.awaitUiSettle(quietMs = 300L, maxTimeoutMs = waitMs)
+          true to "UI settled in ${waited}ms."
+        } else {
+          delay(waitMs)
+          true to "Waited ${waitMs}ms."
+        }
       }
       ToolName.STOP_TASK -> true to "Task stopped."
       ToolName.OPEN_APP -> {
@@ -494,7 +552,7 @@ class AutonomousTaskEngine(
       ToolName.OPEN_URL -> {
         if (performer != null) {
           when (val res = performer.openUrl(action.target)) {
-            is AccessibilityActionResult.Success -> true to res.detail
+            is AccessibilityActionResult.Success -> verifyUrlNavigationResult(action.target, res.detail, performer)
             is AccessibilityActionResult.Failed -> false to res.reason
           }
         } else {
@@ -506,8 +564,8 @@ class AutonomousTaskEngine(
           false to
               "Accessibility service is not active. Enable KALDA AI in Android Accessibility Settings to read screen nodes."
         } else {
-          val snap = performer.readScreen()
-          true to snap.summaryText(30)
+          val snap = performer.readScreenHybrid(forceScreenshot = false)
+          true to snap.summaryText(90)
         }
       }
       ToolName.CLICK_ELEMENT -> {
@@ -530,6 +588,26 @@ class AutonomousTaskEngine(
           }
         }
       }
+      ToolName.DOUBLE_TAP -> {
+        if (performer == null) {
+          false to "Accessibility service inactive; cannot double-tap '${action.target}'."
+        } else {
+          when (val res = performer.doubleTap(action.target)) {
+            is AccessibilityActionResult.Success -> true to res.detail
+            is AccessibilityActionResult.Failed -> false to res.reason
+          }
+        }
+      }
+      ToolName.DRAG -> {
+        if (performer == null) {
+          false to "Accessibility service inactive; cannot drag '${action.target}'."
+        } else {
+          when (val res = performer.drag(action.target, action.text)) {
+            is AccessibilityActionResult.Success -> true to res.detail
+            is AccessibilityActionResult.Failed -> false to res.reason
+          }
+        }
+      }
       ToolName.INPUT_TEXT -> {
         if (performer == null) {
           false to "Accessibility service inactive; cannot type into '${action.target}'."
@@ -540,11 +618,37 @@ class AutonomousTaskEngine(
           }
         }
       }
+      ToolName.CLEAR_TEXT -> {
+        if (performer == null) {
+          false to "Accessibility service inactive; cannot clear '${action.target}'."
+        } else {
+          when (val res = performer.clearText(action.target)) {
+            is AccessibilityActionResult.Success -> true to res.detail
+            is AccessibilityActionResult.Failed -> false to res.reason
+          }
+        }
+      }
+      ToolName.PRESS_ENTER -> {
+        if (performer == null) {
+          false to "Accessibility service inactive; cannot press Enter."
+        } else {
+          when (val res = performer.pressEnter(action.target)) {
+            is AccessibilityActionResult.Success -> true to res.detail
+            is AccessibilityActionResult.Failed -> false to res.reason
+          }
+        }
+      }
       ToolName.SCROLL -> {
         if (performer == null) {
           false to "Accessibility service inactive; cannot scroll ${action.direction}."
         } else {
-          when (val res = performer.scroll(action.direction)) {
+          val res =
+              if (action.target.isNotBlank()) {
+                performer.scrollUntilFound(action.direction, action.target)
+              } else {
+                performer.scroll(action.direction)
+              }
+          when (res) {
             is AccessibilityActionResult.Success -> true to res.detail
             is AccessibilityActionResult.Failed -> false to res.reason
           }
@@ -580,6 +684,50 @@ class AutonomousTaskEngine(
           }
         }
       }
+      ToolName.OPEN_RECENTS -> {
+        if (performer == null) {
+          false to "Accessibility service inactive; cannot open Recents."
+        } else {
+          when (val res = performer.openRecents()) {
+            is AccessibilityActionResult.Success -> true to res.detail
+            is AccessibilityActionResult.Failed -> false to res.reason
+          }
+        }
+      }
+      ToolName.OPEN_NOTIFICATIONS -> {
+        if (performer == null) {
+          false to "Accessibility service inactive; cannot open Notifications."
+        } else {
+          when (val res = performer.openNotifications()) {
+            is AccessibilityActionResult.Success -> true to res.detail
+            is AccessibilityActionResult.Failed -> false to res.reason
+          }
+        }
+      }
+    }
+  }
+
+  private suspend fun verifyUrlNavigationResult(
+      targetUrl: String,
+      baseDetail: String,
+      performer: AccessibilityActionPerformer,
+  ): Pair<Boolean, String> {
+    performer.awaitUiSettle(quietMs = 300L, maxTimeoutMs = 2_000L)
+    val snap = runCatching { performer.readScreen() }.getOrNull() ?: return true to baseDetail
+    val host =
+        runCatching { Uri.parse(targetUrl).host.orEmpty().removePrefix("www.") }.getOrDefault("")
+    if (host.isBlank() || !snap.isServiceConnected) return true to baseDetail
+
+    val barOrTitleMatches =
+        snap.currentUrl.contains(host, ignoreCase = true) ||
+            snap.windowTitle.contains(host, ignoreCase = true) ||
+            snap.nodes.any { it.label.contains(host, ignoreCase = true) }
+
+    return when {
+      barOrTitleMatches -> true to "$baseDetail (Verified '$host' visible on screen)"
+      snap.currentUrl.isNotBlank() && !snap.currentUrl.contains(host, ignoreCase = true) ->
+          false to "Expected address bar '$host', but browser shows '${snap.currentUrl}'."
+      else -> true to baseDetail
     }
   }
 
@@ -621,7 +769,11 @@ class AutonomousTaskEngine(
   }
 
   private fun launchHttpsUrlViaContext(rawUrl: String): Pair<Boolean, String> {
-    return when (val check = UrlAndHostValidator.validateNavigationUrl(rawUrl)) {
+    val normalized =
+        if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) {
+          "https://${rawUrl.trim()}"
+        } else rawUrl.trim()
+    return when (val check = UrlAndHostValidator.validateNavigationUrl(normalized)) {
       is UrlValidationResult.Invalid -> false to check.reason
       is UrlValidationResult.Valid -> {
         try {
@@ -643,88 +795,138 @@ class AutonomousTaskEngine(
       conversationId: String,
       allowFallback: Boolean,
       preferredProviderId: String?,
+      leaderProviderId: String,
+      smartSpeedRouting: Boolean,
       performerOverride: AccessibilityActionPerformer?,
       startedAt: Long,
       onStreamingReply: ((String) -> Unit)?,
   ): TaskOutcome {
-    val recent = repository.getRecentMessages(conversationId, limit = 10)
+    val recent = repository.getRecentMessages(conversationId, limit = 8)
     val baseHistory = recent.map { AiChatMessage(it.role, it.content) } + AiChatMessage("user", command)
     val loopMessages = baseHistory.toMutableList()
     val allStepLogs = mutableListOf<String>()
+    val failureCounts = mutableMapOf<String, Int>()
     var lastReply = ""
     var totalStepsExecuted = 0
     var lastProviderUsed: String? = null
     var lastModelUsed: String? = null
-    var lastLatencyMs: Long? = null
-    var anyFailure = false
+    var lastStepFailed = false
+    var consecutiveSameScreen = 0
+    var previousScreenSummary = ""
     val performer = performerOverride ?: AccessibilityBridge.getPerformer()
 
+    var currentSnapshot: AccessibilitySnapshot =
+        runCatching { performer?.readScreenHybrid(forceScreenshot = false) }.getOrNull()
+            ?: AccessibilityBridge.snapshot.value
+
     for (turnIndex in 0 until MAX_AI_TURNS) {
-      val liveSnapshot =
-          runCatching { performer?.readScreen() }.getOrNull() ?: AccessibilityBridge.snapshot.value
+      currentCoroutineContext().ensureActive()
+
+      val currentSummary = currentSnapshot.summaryText(90)
+      if (turnIndex > 0 && currentSummary == previousScreenSummary) {
+        consecutiveSameScreen++
+      } else if (turnIndex > 0) {
+        consecutiveSameScreen = 0
+      }
+      previousScreenSummary = currentSummary
+
+      val isStuck = turnIndex > 0 && (lastStepFailed || consecutiveSameScreen >= 1)
+      val attachedScreenshot = currentSnapshot.annotatedScreenshotBase64
+
+      // Attach screenshot to the latest user turn ONLY when tree was empty/weak or vision is present
+      if (attachedScreenshot != null && loopMessages.isNotEmpty()) {
+        val lastIdx = loopMessages.lastIndex
+        loopMessages[lastIdx] = loopMessages[lastIdx].copy(imageBase64 = attachedScreenshot)
+      }
+
       val systemPrompt =
           buildAgentSystemPrompt(
-              accessibilityActive = performer != null || liveSnapshot.isServiceConnected,
-              screenSummary = liveSnapshot.summaryText(45),
+              accessibilityActive = performer != null || currentSnapshot.isServiceConnected,
+              screenSummary = currentSummary,
+              hasVisionScreenshot = attachedScreenshot != null,
               stepIndex = turnIndex,
               maxSteps = MAX_AI_TURNS,
               customNotes = customInstructionsProvider().trim(),
           )
 
       onStreamingReply?.invoke(
-          if (turnIndex == 0) "Analyzing request..." else "Step ${turnIndex + 1}: Inspecting updated screen..."
+          if (turnIndex == 0) "Reading screen & planning..."
+          else "Turn ${turnIndex + 1}: Planning next step..."
       )
 
+      val streamedBuffer = StringBuilder()
       val aiResult =
           aiGateway.completeWithFailover(
               messages = loopMessages,
               systemPrompt = systemPrompt,
               allowFallback = allowFallback,
               preferredProviderId = preferredProviderId,
-              stream = false,
-              onStreamDelta = null,
+              leaderProviderId = leaderProviderId,
+              needStrongModel = isStuck,
+              smartSpeedRouting = smartSpeedRouting,
+              preferVisionLeader = attachedScreenshot != null,
+              stream = true,
+              onStreamDelta = { delta ->
+                streamedBuffer.append(delta)
+                val preview = streamedBuffer.toString().trim()
+                // Avoid dumping partial raw JSON syntax directly if possible, show clean status
+                if (!preview.startsWith("{") && !preview.startsWith("```")) {
+                  onStreamingReply?.invoke(preview)
+                }
+              },
           )
 
       when (aiResult) {
         is AiCompletionResult.Failure -> {
+          val totalMs = System.currentTimeMillis() - startedAt
           val summary =
-              if (allStepLogs.isNotEmpty()) {
-                (allStepLogs + "Stopped on step ${turnIndex + 1}: ${aiResult.message}").joinToString("\n")
-              } else {
-                aiResult.message
+              buildString {
+                if (allStepLogs.isNotEmpty()) appendLine(allStepLogs.joinToString("\n"))
+                append("Stopped on turn ${turnIndex + 1}: ${aiResult.message}\nTotal: ${formatDuration(totalMs)}")
               }
           repository.saveTaskRun(
               TaskRunEntity(
                   id = taskRunId,
                   command = command,
                   status = "FAILED",
-                  summary = summary.take(360),
+                  summary = summary.take(400),
                   providerId = aiResult.providerId,
                   startedAt = startedAt,
                   finishedAt = System.currentTimeMillis(),
               )
           )
           _state.value = TaskExecutionState.Error(summary)
-          return TaskOutcome(taskRunId, "FAILED", summary)
+          return TaskOutcome(taskRunId, "FAILED", summary, latencyMs = totalMs)
         }
         is AiCompletionResult.Success -> {
-          lastProviderUsed = aiResult.providerName + if (aiResult.usedFallback) " (Fallback)" else ""
+          lastProviderUsed =
+              aiResult.providerName +
+                  if (aiResult.usedFallback) " (Fallback)" else ""
           lastModelUsed = aiResult.model
-          lastLatencyMs = aiResult.latencyMs
 
           val parsedTurn = tryParsePlannedActions(aiResult.text)
           if (parsedTurn == null || parsedTurn.actions.isEmpty()) {
             val replyText = parsedTurn?.reply?.ifBlank { aiResult.text } ?: aiResult.text
+            val totalMs = System.currentTimeMillis() - startedAt
             val combinedSummary =
-                if (allStepLogs.isEmpty()) replyText
-                else (listOf(replyText) + allStepLogs).joinToString("\n")
-            val finalStatus = if (anyFailure && allStepLogs.isNotEmpty()) "FAILED" else "COMPLETED"
+                buildString {
+                  if (allStepLogs.isEmpty()) {
+                    append(replyText)
+                  } else {
+                    appendLine(replyText)
+                    append(allStepLogs.joinToString("\n"))
+                  }
+                  if (allStepLogs.isNotEmpty()) {
+                    append("\nTotal: ${formatDuration(totalMs)}")
+                  }
+                }
+            val finalStatus = if (lastStepFailed && totalStepsExecuted == 0) "FAILED" else "COMPLETED"
             repository.saveTaskRun(
                 TaskRunEntity(
                     id = taskRunId,
                     command = command,
                     status = finalStatus,
-                    summary = combinedSummary.take(360),
+                    summary = combinedSummary.take(400),
                     providerId = aiResult.providerId,
                     startedAt = startedAt,
                     finishedAt = System.currentTimeMillis(),
@@ -737,7 +939,7 @@ class AutonomousTaskEngine(
                 summary = combinedSummary,
                 providerUsed = lastProviderUsed,
                 modelUsed = lastModelUsed,
-                latencyMs = lastLatencyMs,
+                latencyMs = totalMs,
             )
           }
 
@@ -757,37 +959,86 @@ class AutonomousTaskEngine(
                   finalizeRun = false,
               )
           totalStepsExecuted += parsedTurn.actions.size
-          allStepLogs.add(execOutcome.summary)
+          allStepLogs.add("[${aiResult.model} · ${aiResult.latencyMs}ms]\n${execOutcome.summary}")
 
           if (execOutcome.status == "AWAITING_CONFIRMATION") {
-            val confirmMsg = (listOf(lastReply.ifBlank { "Confirmation required." }) + allStepLogs).joinToString("\n")
+            val confirmMsg =
+                (listOf(lastReply.ifBlank { "Confirmation required." }) + allStepLogs).joinToString("\n")
             return TaskOutcome(
                 taskRunId = taskRunId,
                 status = "AWAITING_CONFIRMATION",
                 summary = confirmMsg,
                 providerUsed = lastProviderUsed,
                 modelUsed = lastModelUsed,
-                latencyMs = lastLatencyMs,
+                latencyMs = System.currentTimeMillis() - startedAt,
             )
           }
 
-          val stepFailed = execOutcome.status == "FAILED"
-          if (stepFailed) anyFailure = true
+          lastStepFailed = execOutcome.status == "FAILED"
+
+          // Track repeated identical failures (stop after 2 failed attempts on same action)
+          if (lastStepFailed) {
+            val firstFailKey = parsedTurn.actions.firstOrNull()?.let { "${it.tool.wireName}:${it.target}" } ?: "unknown"
+            val fails = (failureCounts[firstFailKey] ?: 0) + 1
+            failureCounts[firstFailKey] = fails
+            if (fails >= 2) {
+              val totalMs = System.currentTimeMillis() - startedAt
+              val abortMsg =
+                  buildString {
+                    appendLine("Stopped: $firstFailKey failed $fails times in a row.")
+                    appendLine(execOutcome.summary)
+                    append("Total: ${formatDuration(totalMs)}")
+                  }
+              repository.saveTaskRun(
+                  TaskRunEntity(
+                      id = taskRunId,
+                      command = command,
+                      status = "FAILED",
+                      summary = abortMsg.take(400),
+                      providerId = aiResult.providerId,
+                      startedAt = startedAt,
+                      finishedAt = System.currentTimeMillis(),
+                  )
+              )
+              _state.value = TaskExecutionState.Completed(taskRunId, abortMsg)
+              return TaskOutcome(
+                  taskRunId = taskRunId,
+                  status = "FAILED",
+                  summary = abortMsg,
+                  providerUsed = lastProviderUsed,
+                  modelUsed = lastModelUsed,
+                  latencyMs = totalMs,
+              )
+            }
+          }
+
+          // Re-read the screen ONCE after the batch completes using event-driven settle
+          val didReadInsideBatch = parsedTurn.actions.lastOrNull()?.tool == ToolName.READ_SCREEN
+          if (!didReadInsideBatch && performer != null) {
+            performer.awaitUiSettle(quietMs = 300L, maxTimeoutMs = 2_000L)
+            currentSnapshot =
+                runCatching { performer.readScreenHybrid(forceScreenshot = lastStepFailed) }
+                    .getOrNull() ?: AccessibilityBridge.snapshot.value
+          } else if (performer != null) {
+            currentSnapshot = AccessibilityBridge.snapshot.value
+          }
 
           val isDone = parsedTurn.done == true || turnIndex == MAX_AI_TURNS - 1
           if (isDone) {
+            val totalMs = System.currentTimeMillis() - startedAt
             val finalSummary =
-                buildList {
-                  if (lastReply.isNotBlank()) add(lastReply)
-                  addAll(allStepLogs)
-                }.joinToString("\n").ifBlank { "Completed requested actions." }
-            val finalStatus = if (stepFailed && allStepLogs.size == 1) "FAILED" else "COMPLETED"
+                buildString {
+                  if (lastReply.isNotBlank()) appendLine(lastReply)
+                  appendLine(allStepLogs.joinToString("\n"))
+                  append("Total: ${formatDuration(totalMs)}")
+                }
+            val finalStatus = if (lastStepFailed && parsedTurn.actions.size == 1 && allStepLogs.size == 1) "FAILED" else "COMPLETED"
             repository.saveTaskRun(
                 TaskRunEntity(
                     id = taskRunId,
                     command = command,
                     status = finalStatus,
-                    summary = finalSummary.take(360),
+                    summary = finalSummary.take(400),
                     providerId = aiResult.providerId,
                     startedAt = startedAt,
                     finishedAt = System.currentTimeMillis(),
@@ -800,31 +1051,30 @@ class AutonomousTaskEngine(
                 summary = finalSummary,
                 providerUsed = lastProviderUsed,
                 modelUsed = lastModelUsed,
-                latencyMs = lastLatencyMs,
+                latencyMs = totalMs,
             )
           }
 
-          // Give Android UI time to settle after opening an app / URL / clicking / typing before re-observing
-          val needsLaunchSettle =
-              parsedTurn.actions.any { it.tool == ToolName.OPEN_APP || it.tool == ToolName.OPEN_URL }
-          delay(if (needsLaunchSettle) 950L else 450L)
-
-          val nextSnapshot =
-              runCatching { performer?.readScreen() }.getOrNull() ?: AccessibilityBridge.snapshot.value
+          // Strip old screenshot payloads from prior turns to keep prompt light & fast
+          for (i in loopMessages.indices) {
+            if (loopMessages[i].imageBase64 != null) {
+              loopMessages[i] = loopMessages[i].copy(imageBase64 = null)
+            }
+          }
           loopMessages.add(AiChatMessage("assistant", aiResult.text))
           loopMessages.add(
               AiChatMessage(
                   role = "user",
                   content =
                       buildString {
-                        appendLine("Turn ${turnIndex + 1} execution result (${execOutcome.status}):")
+                        appendLine("Turn ${turnIndex + 1} result (${execOutcome.status}):")
                         appendLine(execOutcome.summary)
                         appendLine()
                         appendLine("Updated live screen:")
-                        appendLine(nextSnapshot.summaryText(45))
+                        appendLine(currentSnapshot.summaryText(90))
                         appendLine()
                         appendLine(
-                            "Decide the next JSON step to finish the user's goal, or return {\"done\":true,\"reply\":\"final concise summary\",\"actions\":[]} if the goal is reached or blocked."
+                            "Verify if the expected result happened. Return next 1-5 safe JSON actions, or {\"done\":true,\"reply\":\"honest final summary\",\"actions\":[]} if achieved or blocked."
                         )
                       },
               )
@@ -833,16 +1083,16 @@ class AutonomousTaskEngine(
       }
     }
 
+    val totalMs = System.currentTimeMillis() - startedAt
     val fallbackSummary =
-        (listOfNotNull(lastReply.takeIf { it.isNotBlank() }) + allStepLogs)
+        (listOfNotNull(lastReply.takeIf { it.isNotBlank() }) + allStepLogs + "Total: ${formatDuration(totalMs)}")
             .joinToString("\n")
-            .ifBlank { "Finished task steps." }
     repository.saveTaskRun(
         TaskRunEntity(
             id = taskRunId,
             command = command,
             status = "COMPLETED",
-            summary = fallbackSummary.take(360),
+            summary = fallbackSummary.take(400),
             startedAt = startedAt,
             finishedAt = System.currentTimeMillis(),
         )
@@ -854,38 +1104,37 @@ class AutonomousTaskEngine(
         summary = fallbackSummary,
         providerUsed = lastProviderUsed,
         modelUsed = lastModelUsed,
-        latencyMs = lastLatencyMs,
+        latencyMs = totalMs,
     )
   }
 
   private fun buildAgentSystemPrompt(
       accessibilityActive: Boolean,
       screenSummary: String,
+      hasVisionScreenshot: Boolean,
       stepIndex: Int,
       maxSteps: Int,
       customNotes: String,
   ): String {
     return buildString {
-      appendLine("You are KALDA AI, an autonomous Android assistant capable of seeing the screen and acting step-by-step.")
-      appendLine("Observe -> Act loop turn ${stepIndex + 1} of $maxSteps.")
-      appendLine("Accessibility screen reading/control active: $accessibilityActive")
+      appendLine("You are KALDA AI 2.2.0, a fast, precise Android assistant.")
+      appendLine("Turn ${stepIndex + 1}/$maxSteps | Accessibility control: $accessibilityActive | Numbered-box screenshot attached: $hasVisionScreenshot")
       if (customNotes.isNotBlank()) {
-        appendLine("User customization instructions: $customNotes")
+        appendLine("User rules: $customNotes")
       }
+      appendLine("For plain Q&A needing no phone action, answer concisely in plain text.")
+      appendLine("For ANY phone/app/browser action, output RAW JSON ONLY:")
       appendLine(
-          "For normal Q&A that needs no phone action, reply cleanly in plain text."
+          """{"done":false,"reply":"brief progress","actions":[{"tool":"open_app|open_url|click_element|long_click_element|double_tap|drag|input_text|clear_text|press_enter|scroll|swipe|go_back|go_home|open_recents|open_notifications|read_screen","target":"#number or label or x,y","text":"text or drag-end","direction":"down|up|left|right","expectedResult":"what should appear"}]}"""
       )
-      appendLine(
-          "For ANY app/browser/screen task (e.g. open Chrome/Google/YouTube, search, play latest song, click, scroll, type), respond with RAW JSON ONLY in this schema:"
-      )
-      appendLine(
-          """{"done":false,"reply":"short step progress","actions":[{"tool":"open_app|open_url|click_element|long_click_element|input_text|scroll|swipe|wait|go_back|go_home|read_screen","target":"...","text":"...","direction":"down"}]}"""
-      )
-      appendLine("Automation rules:")
-      appendLine("- Set \"done\":false whenever another turn is needed AFTER opening an app/URL or searching (for example: open Chrome or open_url https://www.youtube.com/results?search_query=..., then on the next turn inspect the new screen and click_element the top/latest result).")
-      appendLine("- Use exact visible element labels from the live screen below for click_element / input_text targets.")
-      appendLine("- Set \"done\":true and \"actions\":[] once the requested item is opened/played or if Accessibility is disabled and screen-node clicking is blocked.")
-      appendLine("Live screen context:")
+      appendLine("Speed & accuracy rules:")
+      appendLine("- Open apps/URLs directly with open_app or open_url — never tap through launchers/menus.")
+      appendLine("- You may batch 1 to 5 predictable safe actions (e.g., click Search -> input_text -> press_enter) in one turn; the screen will be re-read after the batch.")
+      appendLine("- Target elements by #number (e.g. \"#4\"), exact visible text, or coordinates \"x,y\" (from screenshot boxes when attached).")
+      appendLine("- For scroll, set target=\"Text to find\" to auto-scroll until found (up to 5 swipes).")
+      appendLine("- After typing a URL or search query, include press_enter.")
+      appendLine("- Never report \"done\":true unless the live screen actually proves the expected state.")
+      appendLine("Live screen:")
       appendLine(screenSummary)
     }
   }
@@ -912,7 +1161,7 @@ class AutonomousTaskEngine(
       val done: Boolean? = if (obj.has("done")) obj.optBoolean("done", false) else null
       val arr = obj.optJSONArray("actions") ?: return PlannedTurn(done, reply, emptyList())
       val actions = buildList {
-        for (i in 0 until minOf(arr.length(), 8)) {
+        for (i in 0 until minOf(arr.length(), MAX_ACTIONS_PER_TURN)) {
           val item = arr.optJSONObject(i) ?: continue
           val tool = ToolName.fromWire(item.optString("tool", "")) ?: continue
           add(
@@ -921,7 +1170,8 @@ class AutonomousTaskEngine(
                   target = item.optString("target", ""),
                   text = item.optString("text", ""),
                   direction = item.optString("direction", "down"),
-                  durationMs = item.optLong("durationMs", 700L).coerceIn(100L, 4_000L),
+                  durationMs = item.optLong("durationMs", 400L).coerceIn(100L, 2_000L),
+                  expectedResult = item.optString("expectedResult", ""),
               )
           )
         }
@@ -932,5 +1182,10 @@ class AutonomousTaskEngine(
     }
   }
 
-  private suspend fun coroutineContextJob(): Job? = kotlinx.coroutines.currentCoroutineContext()[Job]
+  private fun formatDuration(ms: Long): String {
+    return if (ms < 1000L) "${ms}ms"
+    else String.format(Locale.US, "%.2fs", ms / 1000.0)
+  }
+
+  private suspend fun coroutineContextJob(): Job? = currentCoroutineContext()[Job]
 }
