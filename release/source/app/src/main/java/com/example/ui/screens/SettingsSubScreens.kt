@@ -68,7 +68,18 @@ fun SettingsScreen(
           modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        Text(text = "Settings", style = MaterialTheme.typography.headlineSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(text = "Settings", style = MaterialTheme.typography.headlineSmall)
+          Text(
+              text = "v${BuildConfig.VERSION_NAME}",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+          )
+        }
 
         KaldaSectionCard {
           Text(text = "System & Permissions", style = MaterialTheme.typography.titleMedium)

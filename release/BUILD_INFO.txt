@@ -1,16 +1,18 @@
 Application Name: KALDA AI
 Package Name: com.kalda.ai
-Version Name: 1.0.0
-Version Code: 1
-Build Type: DEBUG (debug.keystore signingConfig; no production release keystore present)
-Build Timestamp: 2026-12-14T14:55:00Z
-Git Commit Hash: N/A (workspace initialized without .git history)
+Version Name: 2.1.1
+Version Code: 4
+Build Type: DEBUG (debug.keystore signingConfig)
+Build Timestamp: 2026-12-14T21:49:00Z
 Gradle Version: 9.3.1
 Kotlin Version: 2.4.21
 Compile SDK: 36.1
 Target SDK: 36
 Minimum SDK: 24
 APK Filename: KALDA-AI-debug.apk
-APK File Size (bytes): 20675210
-APK SHA-256: 69d3f403524804ab1160ddd8ff686931f781afab3b6bd3c0c9b62302fe9cbbd5
-Build Result: SUCCESS (./gradlew assembleDebug testDebugUnitTest lintDebug --no-daemon)
+APK SHA-256: c016f12501ee7b0aaa340e2c77550811999b8eb07bb969dd4aae32baeee1cce7
+Build Result: SUCCESS (./gradlew assembleDebug testDebugUnitTest)
+Floating UI Status:
+- Bubble: Drags anywhere on screen, remembers position without forced edge-snapping. Tap expands to panel.
+- Panel: Max 55% screen height. Draggable by its top handle and header row. Shows "KALDA Assistant 2.1.1".
+- Minimize: Prominent "— Minimize" button on panel header and outside tap turn panel into the bubble.

@@ -61,4 +61,13 @@ class ServiceAndPrefsTest {
     assertFalse(OverlayRuntimeState.isRunning.value)
     controller.destroy()
   }
+
+  @Test
+  fun `overlay service defines start stop open_panel actions and version 2_1_1`() {
+    assertEquals("com.kalda.ai.action.START_OVERLAY", KaldaOverlayService.ACTION_START)
+    assertEquals("com.kalda.ai.action.STOP_OVERLAY", KaldaOverlayService.ACTION_STOP)
+    assertEquals("com.kalda.ai.action.OPEN_PANEL", KaldaOverlayService.ACTION_OPEN_PANEL)
+    assertEquals("2.1.1", BuildConfig.VERSION_NAME)
+    assertEquals(4, BuildConfig.VERSION_CODE)
+  }
 }

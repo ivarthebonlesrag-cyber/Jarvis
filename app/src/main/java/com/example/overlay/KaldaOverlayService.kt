@@ -99,14 +99,20 @@ class KaldaOverlayService : Service() {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var windowManager: WindowManager? = null
+
   private var bubbleView: View? = null
-  private var panelView: View? = null
   private var bubbleParams: WindowManager.LayoutParams? = null
+
+  private var panelView: View? = null
   private var panelParams: WindowManager.LayoutParams? = null
+
   private var isPanelExpanded = false
-  private var pendingAutoExpand = false
-  private var snapToEdge = true
   private var bubbleSizePx = 140
+  private var savedBubbleX = -1
+  private var savedBubbleY = -1
+  private var savedPanelX = -1
+  private var savedPanelY = -1
+
   private var repository: KaldaRepository? = null
   private var prefsRepo: UserPreferencesRepository? = null
   private var taskEngine: AutonomousTaskEngine? = null
@@ -148,14 +154,9 @@ class KaldaOverlayService : Service() {
       repo.ensureSeededDefaults()
       val prefs = prefsRepo?.preferences?.first()
       latestCustomPrompt = prefs?.customSystemPrompt.orEmpty()
-      snapToEdge = prefs?.overlaySnapToEdge ?: true
       bubbleSizePx = dpToPx(prefs?.overlayBubbleSizeDp ?: 56)
-      attachOverlayBubble(prefs?.overlayOpacity ?: 0.94f)
+      showBubble()
       OverlayRuntimeState.setRunning(true, "Floating assistant active")
-      if (pendingAutoExpand && !isPanelExpanded) {
-        pendingAutoExpand = false
-        showExpandedPanel()
-      }
     }
   }
 
@@ -192,11 +193,7 @@ class KaldaOverlayService : Service() {
       return START_NOT_STICKY
     }
     if (intent?.action == ACTION_OPEN_PANEL) {
-      if (bubbleView == null) {
-        pendingAutoExpand = true
-      } else if (!isPanelExpanded) {
-        showExpandedPanel()
-      }
+      showPanel()
     }
     return START_STICKY
   }
@@ -204,41 +201,50 @@ class KaldaOverlayService : Service() {
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     val wm = windowManager ?: return
-    val bp = bubbleParams ?: return
     val (sw, sh) = screenSizePx()
-    val clamped =
-        OverlayBoundsCalculator.clampPosition(
-            x = bp.x,
-            y = bp.y,
-            screenWidthPx = sw,
-            screenHeightPx = sh,
-            bubbleWidthPx = bubbleSizePx,
-            bubbleHeightPx = bubbleSizePx,
-        )
-    bp.x = clamped.x
-    bp.y = clamped.y
-    bubbleView?.let { runCatching { wm.updateViewLayout(it, bp) } }
+
+    bubbleParams?.let { bp ->
+      bp.x = bp.x.coerceIn(0, (sw - bubbleSizePx).coerceAtLeast(0))
+      bp.y = bp.y.coerceIn(dpToPx(16), (sh - bubbleSizePx - dpToPx(16)).coerceAtLeast(dpToPx(16)))
+      bubbleView?.let { runCatching { wm.updateViewLayout(it, bp) } }
+    }
+
+    panelParams?.let { pp ->
+      val pView = panelView ?: return@let
+      val curW = pView.width.takeIf { it > 0 } ?: dpToPx(320)
+      val curH = pView.height.takeIf { it > 0 } ?: dpToPx(260)
+      pp.x = pp.x.coerceIn(0, (sw - curW).coerceAtLeast(0))
+      pp.y = pp.y.coerceIn(dpToPx(16), (sh - curH - dpToPx(16)).coerceAtLeast(dpToPx(16)))
+      runCatching { wm.updateViewLayout(pView, pp) }
+    }
   }
 
   override fun onDestroy() {
     super.onDestroy()
-    detachViews()
+    detachAllViews()
     serviceScope.cancel()
     OverlayRuntimeState.setRunning(false, "Overlay stopped")
   }
 
-  private fun attachOverlayBubble(alphaValue: Float) {
+  /**
+   * State 1: Bubble Mode
+   * Displays the 56dp floating bubble which can be dragged ANYWHERE on the screen.
+   * Tapping the bubble turns it into the expanded panel.
+   */
+  private fun showBubble() {
     val wm = windowManager ?: return
+    // Remove panel if currently attached
+    panelView?.let { runCatching { wm.removeView(it) } }
+    panelView = null
+    isPanelExpanded = false
+
+    if (bubbleView != null) {
+      return
+    }
+
     val (sw, sh) = screenSizePx()
-    val initial =
-        OverlayBoundsCalculator.clampPosition(
-            x = sw - bubbleSizePx - 16,
-            y = (sh * 0.35f).toInt(),
-            screenWidthPx = sw,
-            screenHeightPx = sh,
-            bubbleWidthPx = bubbleSizePx,
-            bubbleHeightPx = bubbleSizePx,
-        )
+    val initialX = if (savedBubbleX >= 0) savedBubbleX else (sw - bubbleSizePx - dpToPx(16))
+    val initialY = if (savedBubbleY >= 0) savedBubbleY else (sh * 0.40f).toInt()
 
     val overlayType =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -257,8 +263,8 @@ class KaldaOverlayService : Service() {
             )
             .apply {
               gravity = Gravity.TOP or Gravity.START
-              x = initial.x
-              y = initial.y
+              x = initialX.coerceIn(0, (sw - bubbleSizePx).coerceAtLeast(0))
+              y = initialY.coerceIn(dpToPx(16), (sh - bubbleSizePx - dpToPx(16)).coerceAtLeast(dpToPx(16)))
             }
 
     val bubble =
@@ -268,7 +274,6 @@ class KaldaOverlayService : Service() {
           typeface = Typeface.DEFAULT_BOLD
           setTextColor(Color.parseColor("#FAFAFA"))
           gravity = Gravity.CENTER
-          alpha = alphaValue
           contentDescription = getString(R.string.overlay_bubble_cd)
           background =
               GradientDrawable().apply {
@@ -276,7 +281,7 @@ class KaldaOverlayService : Service() {
                 setColor(Color.parseColor("#111116"))
                 setStroke(dpToPx(2), Color.parseColor("#6366F1"))
               }
-          elevation = dpToPx(6).toFloat()
+          elevation = dpToPx(8).toFloat()
         }
 
     var startX = 0
@@ -300,37 +305,20 @@ class KaldaOverlayService : Service() {
           val dy = (event.rawY - touchY).toInt()
           if (abs(dx) > 8 || abs(dy) > 8) moved = true
           val (cw, ch) = screenSizePx()
-          val clamped =
-              OverlayBoundsCalculator.clampPosition(
-                  x = startX + dx,
-                  y = startY + dy,
-                  screenWidthPx = cw,
-                  screenHeightPx = ch,
-                  bubbleWidthPx = bubbleSizePx,
-                  bubbleHeightPx = bubbleSizePx,
-              )
-          params.x = clamped.x
-          params.y = clamped.y
+          // Bubble drags ANYWHERE on screen smoothly
+          params.x = (startX + dx).coerceIn(0, (cw - bubbleSizePx).coerceAtLeast(0))
+          params.y = (startY + dy).coerceIn(dpToPx(16), (ch - bubbleSizePx - dpToPx(16)).coerceAtLeast(dpToPx(16)))
           runCatching { wm.updateViewLayout(bubble, params) }
           true
         }
         MotionEvent.ACTION_UP -> {
           if (!moved) {
-            toggleExpandedPanel()
-          } else if (snapToEdge) {
-            val (cw, ch) = screenSizePx()
-            val snapped =
-                OverlayBoundsCalculator.snapToEdge(
-                    currentX = params.x,
-                    currentY = params.y,
-                    screenWidthPx = cw,
-                    screenHeightPx = ch,
-                    bubbleWidthPx = bubbleSizePx,
-                    bubbleHeightPx = bubbleSizePx,
-                )
-            params.x = snapped.x
-            params.y = snapped.y
-            runCatching { wm.updateViewLayout(bubble, params) }
+            // Tapping bubble turns it into the panel!
+            showPanel()
+          } else {
+            // Remember position: it stays exactly where dragged!
+            savedBubbleX = params.x
+            savedBubbleY = params.y
           }
           true
         }
@@ -343,20 +331,29 @@ class KaldaOverlayService : Service() {
     runCatching { wm.addView(bubble, params) }
   }
 
-  private fun toggleExpandedPanel() {
-    if (isPanelExpanded) {
-      panelView?.let { view -> runCatching { windowManager?.removeView(view) } }
-      panelView = null
-      isPanelExpanded = false
-    } else {
-      showExpandedPanel()
-    }
-  }
-
-  private fun showExpandedPanel() {
+  /**
+   * State 2: Panel Mode
+   * Displays the floating assistant panel (max 55% screen height).
+   * Panel can be dragged by its header anywhere on screen.
+   * Features a prominent "Minimize" button which turns the panel back into the bubble.
+   */
+  private fun showPanel() {
     val wm = windowManager ?: return
+    // Remove bubble when panel is open
+    bubbleView?.let { runCatching { wm.removeView(it) } }
+    bubbleView = null
+
+    if (panelView != null) {
+      return
+    }
+
     val (sw, sh) = screenSizePx()
-    val panelW = OverlayBoundsCalculator.computePanelWidthPx(sw)
+    val panelW = (sw * 0.90f).toInt().coerceIn(dpToPx(290), dpToPx(520)).coerceAtMost(sw)
+    val maxPanelHeight = (sh * 0.55f).toInt()
+
+    val initialX = if (savedPanelX >= 0) savedPanelX else ((sw - panelW) / 2).coerceAtLeast(0)
+    val initialY = if (savedPanelY >= 0) savedPanelY else (sh * 0.12f).toInt().coerceAtLeast(dpToPx(32))
+
     val overlayType =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
           WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -369,76 +366,158 @@ class KaldaOverlayService : Service() {
                 panelW,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 overlayType,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                 PixelFormat.TRANSLUCENT,
             )
             .apply {
-              gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-              y = (sh * 0.12f).toInt().coerceAtLeast(dpToPx(44))
+              gravity = Gravity.TOP or Gravity.START
+              x = initialX.coerceIn(0, (sw - panelW).coerceAtLeast(0))
+              y = initialY.coerceIn(dpToPx(16), (sh - dpToPx(180)).coerceAtLeast(dpToPx(16)))
               softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             }
 
     val container =
         LinearLayout(this).apply {
           orientation = LinearLayout.VERTICAL
-          setPadding(dpToPx(16), dpToPx(14), dpToPx(16), dpToPx(14))
+          setPadding(dpToPx(16), dpToPx(10), dpToPx(16), dpToPx(14))
           background =
               GradientDrawable().apply {
-                cornerRadius = dpToPx(20).toFloat()
-                setColor(Color.parseColor("#0D0D12"))
-                setStroke(dpToPx(1), Color.parseColor("#27272F"))
+                cornerRadius = dpToPx(16).toFloat()
+                setColor(Color.parseColor("#0E0E14"))
+                setStroke(dpToPx(1), Color.parseColor("#272733"))
+              }
+          elevation = dpToPx(12).toFloat()
+        }
+
+    // Outside tap dismisses panel back to bubble
+    container.setOnTouchListener { _, event ->
+      if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+        showBubble()
+        true
+      } else {
+        false
+      }
+    }
+
+    // 1. Visual Drag Bar / Handle at top of panel
+    val dragHandle =
+        View(this).apply {
+          layoutParams =
+              LinearLayout.LayoutParams(dpToPx(40), dpToPx(5)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dpToPx(8)
+              }
+          background =
+              GradientDrawable().apply {
+                cornerRadius = dpToPx(4).toFloat()
+                setColor(Color.parseColor("#3F3F4E"))
               }
         }
 
+    // 2. Draggable Header Row
     val headerRow =
         LinearLayout(this).apply {
           orientation = LinearLayout.HORIZONTAL
           gravity = Gravity.CENTER_VERTICAL
+          setPadding(0, 0, 0, dpToPx(6))
         }
+
     val titleCol =
         LinearLayout(this).apply {
           orientation = LinearLayout.VERTICAL
           layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+
     val titleTv =
         TextView(this).apply {
-          text = "KALDA Assistant"
+          text = "KALDA Assistant 2.1.1"
           setTextColor(Color.parseColor("#FAFAFA"))
-          textSize = 15f
+          textSize = 14f
           typeface = Typeface.DEFAULT_BOLD
         }
+
     val modelSubTv =
         TextView(this).apply {
           text = "Loading active provider..."
-          setTextColor(Color.parseColor("#A1A1AA"))
-          textSize = 12f
+          setTextColor(Color.parseColor("#9CA3AF"))
+          textSize = 11f
         }
+
     titleCol.addView(titleTv)
     titleCol.addView(modelSubTv)
 
     val openAppBtn =
-        makeOverlayChip("Open App", "#18181F", "#E4E4E7") {
-          toggleExpandedPanel()
+        makeOverlayChip("Open App", "#1C1C24", "#E4E4E7") {
+          showBubble()
           val launch = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
           startActivity(launch)
         }
-    val closeBtn =
-        makeOverlayChip("×", "#18181F", "#FAFAFA") { toggleExpandedPanel() }
+
+    // Requirement 3: Minimize button turns the panel into the bubble
+    val minimizeBtn =
+        makeOverlayChip("— Minimize", "#1C1C24", "#FAFAFA") {
+          showBubble()
+        }
 
     headerRow.addView(titleCol)
     headerRow.addView(openAppBtn)
     headerRow.addView(spaceView(dpToPx(6)))
-    headerRow.addView(closeBtn)
+    headerRow.addView(minimizeBtn)
 
+    // Requirement 2: Panel drags by its header
+    var headerStartX = 0
+    var headerStartY = 0
+    var headerTouchX = 0f
+    var headerTouchY = 0f
+
+    val headerTouchListener = View.OnTouchListener { _, event ->
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          headerStartX = params.x
+          headerStartY = params.y
+          headerTouchX = event.rawX
+          headerTouchY = event.rawY
+          true
+        }
+        MotionEvent.ACTION_MOVE -> {
+          val dx = (event.rawX - headerTouchX).toInt()
+          val dy = (event.rawY - headerTouchY).toInt()
+          val (cw, ch) = screenSizePx()
+          val curW = container.width.takeIf { it > 0 } ?: panelW
+          val curH = container.height.takeIf { it > 0 } ?: dpToPx(240)
+          params.x = (headerStartX + dx).coerceIn(0, (cw - curW).coerceAtLeast(0))
+          params.y = (headerStartY + dy).coerceIn(dpToPx(16), (ch - curH - dpToPx(16)).coerceAtLeast(dpToPx(16)))
+          runCatching { wm.updateViewLayout(container, params) }
+          true
+        }
+        MotionEvent.ACTION_UP -> {
+          savedPanelX = params.x
+          savedPanelY = params.y
+          true
+        }
+        else -> false
+      }
+    }
+
+    dragHandle.setOnTouchListener(headerTouchListener)
+    titleCol.setOnTouchListener(headerTouchListener)
+    headerRow.setOnTouchListener(headerTouchListener)
+
+    // 3. Compact Scrollable Feed Area (constrained to avoid keyboard coverage)
     val feedScroll =
         ScrollView(this).apply {
           layoutParams =
               LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT,
-                      (sh * 0.24f).toInt().coerceIn(dpToPx(130), dpToPx(240)),
+                      (maxPanelHeight * 0.45f).toInt().coerceIn(dpToPx(100), dpToPx(200)),
                   )
-                  .apply { topMargin = dpToPx(10); bottomMargin = dpToPx(8) }
+                  .apply {
+                    topMargin = dpToPx(6)
+                    bottomMargin = dpToPx(8)
+                  }
         }
+
     val feedColumn =
         LinearLayout(this).apply {
           orientation = LinearLayout.VERTICAL
@@ -450,14 +529,14 @@ class KaldaOverlayService : Service() {
       if (items.isEmpty()) {
         val empty =
             TextView(this).apply {
-              text = "Ready over any app. Ask a question or run a device action."
-              setTextColor(Color.parseColor("#A1A1AA"))
-              textSize = 13f
-              setPadding(0, dpToPx(8), 0, dpToPx(8))
+              text = "Ready over any app. Ask a question or run a device command."
+              setTextColor(Color.parseColor("#9CA3AF"))
+              textSize = 12f
+              setPadding(0, dpToPx(4), 0, dpToPx(4))
             }
         feedColumn.addView(empty)
       } else {
-        items.takeLast(8).forEach { (role, content) ->
+        items.takeLast(6).forEach { (role, content) ->
           val isUser = role == "user"
           val msgTv =
               TextView(this).apply {
@@ -467,14 +546,14 @@ class KaldaOverlayService : Service() {
                     else if (role == "error") Color.parseColor("#FCA5A5")
                     else Color.parseColor("#F4F4F5")
                 )
-                textSize = 13f
-                setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8))
+                textSize = 12f
+                setPadding(dpToPx(10), dpToPx(6), dpToPx(10), dpToPx(6))
                 background =
                     GradientDrawable().apply {
-                      cornerRadius = dpToPx(12).toFloat()
+                      cornerRadius = dpToPx(10).toFloat()
                       setColor(
                           if (isUser) Color.parseColor("#1E1B4B")
-                          else Color.parseColor("#16161D")
+                          else Color.parseColor("#181822")
                       )
                     }
                 layoutParams =
@@ -482,7 +561,7 @@ class KaldaOverlayService : Service() {
                             LinearLayout.LayoutParams.MATCH_PARENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT,
                         )
-                        .apply { bottomMargin = dpToPx(6) }
+                        .apply { bottomMargin = dpToPx(4) }
               }
           feedColumn.addView(msgTv)
         }
@@ -490,18 +569,22 @@ class KaldaOverlayService : Service() {
       feedScroll.post { feedScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    // 4. Quick Action Chips
+    val quickRow = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+    val quickInner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
     val input =
         EditText(this).apply {
           hint = "Ask AI or command (e.g. Read screen)"
           setTextColor(Color.parseColor("#FAFAFA"))
           setHintTextColor(Color.parseColor("#71717A"))
-          textSize = 14f
-          setPadding(dpToPx(14), dpToPx(10), dpToPx(14), dpToPx(10))
+          textSize = 13f
+          setPadding(dpToPx(12), dpToPx(8), dpToPx(12), dpToPx(8))
           background =
               GradientDrawable().apply {
-                cornerRadius = dpToPx(14).toFloat()
-                setColor(Color.parseColor("#16161D"))
-                setStroke(dpToPx(1), Color.parseColor("#27272F"))
+                cornerRadius = dpToPx(12).toFloat()
+                setColor(Color.parseColor("#161622"))
+                setStroke(dpToPx(1), Color.parseColor("#272736"))
               }
           layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -515,7 +598,7 @@ class KaldaOverlayService : Service() {
         val convId = prefs?.activeConversationId ?: "default_session"
         val repo = repository ?: return@launch
         repo.appendMessage(convId, role = "user", content = cmd)
-        val recent = repo.getRecentMessages(convId, 8).map { it.role to it.content }
+        val recent = repo.getRecentMessages(convId, 6).map { it.role to it.content }
         renderFeedMessages(recent + ("assistant" to "Thinking..."))
 
         val outcome =
@@ -540,25 +623,24 @@ class KaldaOverlayService : Service() {
               latencyMs = outcome.latencyMs,
           )
         }
-        val updated = repo.getRecentMessages(convId, 8).map { it.role to it.content }
+        val updated = repo.getRecentMessages(convId, 6).map { it.role to it.content }
         renderFeedMessages(updated)
       }
     }
 
-    val quickRow = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-    val quickInner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
     listOf("Read screen", "Scroll down", "Go back").forEach { label ->
-      quickInner.addView(makeOverlayChip(label, "#18181F", "#D4D4D8") { submitCommand(label) })
+      quickInner.addView(makeOverlayChip(label, "#181824", "#D4D4D8") { submitCommand(label) })
       quickInner.addView(spaceView(dpToPx(6)))
     }
     quickInner.addView(
-        makeOverlayChip("Stop", "#2A1519", "#FCA5A5") {
+        makeOverlayChip("Stop", "#2B161B", "#FCA5A5") {
           taskEngine?.cancelCurrentTask()
           modelSubTv.text = "Task stopped"
         }
     )
     quickRow.addView(quickInner)
 
+    // 5. Input Bar Row
     val sendBtn =
         makeOverlayChip("Send", "#6366F1", "#FFFFFF") {
           val txt = input.text?.toString().orEmpty()
@@ -576,12 +658,13 @@ class KaldaOverlayService : Service() {
     inputRow.addView(spaceView(dpToPx(8)))
     inputRow.addView(sendBtn)
 
+    container.addView(dragHandle)
     container.addView(headerRow)
     container.addView(feedScroll)
     container.addView(quickRow)
     container.addView(inputRow)
 
-    // Hydrate header & existing messages from Room
+    // Hydrate active provider and history
     serviceScope.launch {
       val snap = AccessibilityBridge.snapshot.value
       val repo = repository
@@ -591,7 +674,7 @@ class KaldaOverlayService : Service() {
       modelSubTv.text =
           "${activeProvider?.name ?: "No provider"} · ${activeProvider?.defaultModel ?: "unset"} · $winLabel"
       val convId = prefs?.activeConversationId ?: "default_session"
-      val history = repo?.getRecentMessages(convId, 8)?.map { it.role to it.content }.orEmpty()
+      val history = repo?.getRecentMessages(convId, 6)?.map { it.role to it.content }.orEmpty()
       renderFeedMessages(history)
     }
 
@@ -611,7 +694,7 @@ class KaldaOverlayService : Service() {
       text = label
       textSize = 12f
       setTextColor(Color.parseColor(fgHex))
-      setPadding(dpToPx(12), dpToPx(8), dpToPx(12), dpToPx(8))
+      setPadding(dpToPx(12), dpToPx(6), dpToPx(12), dpToPx(6))
       background =
           GradientDrawable().apply {
             cornerRadius = dpToPx(12).toFloat()
@@ -624,7 +707,7 @@ class KaldaOverlayService : Service() {
   private fun spaceView(widthPx: Int): View =
       View(this).apply { layoutParams = LinearLayout.LayoutParams(widthPx, 1) }
 
-  private fun detachViews() {
+  private fun detachAllViews() {
     val wm = windowManager ?: return
     bubbleView?.let { runCatching { wm.removeView(it) } }
     panelView?.let { runCatching { wm.removeView(it) } }
@@ -684,8 +767,8 @@ class KaldaOverlayService : Service() {
         )
     return NotificationCompat.Builder(this, CHANNEL_ID)
         .setSmallIcon(R.mipmap.ic_launcher)
-        .setContentTitle("KALDA AI Overlay Active")
-        .setContentText("Tap bubble anywhere on screen to use KALDA.")
+        .setContentTitle("KALDA AI Floating Assistant 2.1.1")
+        .setContentText("Tap bubble to open assistant. Drag anywhere on screen.")
         .setOngoing(true)
         .setContentIntent(openIntent)
         .addAction(0, "Stop Overlay", stopIntent)
