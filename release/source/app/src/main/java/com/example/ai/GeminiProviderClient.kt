@@ -81,10 +81,24 @@ class GeminiProviderClient(private val httpClient: OkHttpClient) {
         val contentsArray = JSONArray()
         messages.forEach { msg ->
           val mappedRole = if (msg.role == "assistant" || msg.role == "model") "model" else "user"
+          val parts = JSONArray().apply {
+            put(JSONObject().put("text", msg.content))
+            if (!msg.imageBase64.isNullOrBlank()) {
+              put(
+                  JSONObject().put(
+                      "inlineData",
+                      JSONObject().apply {
+                        put("mimeType", "image/jpeg")
+                        put("data", msg.imageBase64)
+                      },
+                  )
+              )
+            }
+          }
           contentsArray.put(
               JSONObject().apply {
                 put("role", mappedRole)
-                put("parts", JSONArray().put(JSONObject().put("text", msg.content)))
+                put("parts", parts)
               }
           )
         }

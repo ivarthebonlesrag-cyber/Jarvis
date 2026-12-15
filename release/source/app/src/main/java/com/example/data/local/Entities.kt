@@ -71,6 +71,7 @@ data class TaskStepEntity(
     val target: String,
     val detail: String,
     val status: String, // PENDING, RUNNING, SUCCESS, FAILED, SKIPPED, NEEDS_CONFIRMATION
+    val latencyMs: Long = 0L,
     val timestamp: Long = System.currentTimeMillis(),
 )
 

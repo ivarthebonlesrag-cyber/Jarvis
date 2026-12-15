@@ -1,21 +1,19 @@
-# KALDA AI — Installation & Permission Onboarding Guide
+# KALDA AI 2.3.0 — Installation & Setup Guide
 
 ## 1. Install the APK on Android (Android 7.0 – Android 15+)
-1. Download `KALDA-AI-debug.apk` onto your Android device (e.g., Samsung Galaxy A05 running Android 15).
-2. Open the downloaded `.apk` file and allow **Install unknown apps** for your file manager or browser when prompted.
-3. Launch **KALDA AI** from your home screen.
+1. Extract `KALDA-AI-2.3.0.apk` from `KALDA-AI-2.3.0.zip` (or use `release/KALDA-AI-debug.apk`).
+2. Open the `.apk` file on your phone and allow **Install unknown apps** when prompted.
+3. Launch **KALDA AI** (`v2.3.0`).
 
-> Note: This artifact is a `DEBUG` build signed with the standard debug keystore. It cannot overwrite an existing release-signed install of `com.kalda.ai` without uninstalling first.
+> Note: This build is signed with the debug keystore (`debug.keystore`). Uninstall any differently signed build of `com.kalda.ai` first if Android asks.
 
-## 2. Configure Required Permissions (In-App Permissions Center)
-Open **Settings -> Permissions Center** inside KALDA AI:
-1. **Accessibility Service**: Tap **Open Accessibility Settings** -> Installed apps -> **KALDA AI Automation Engine** -> Toggle **On**. *(Required for cross-app UI inspection, clicking, scrolling, and Back actions.)*
-2. **Display Over Other Apps**: Tap **Open Overlay Settings** -> Allow **KALDA AI** to draw over other apps. *(Required for the floating assistant bubble over Chrome/YouTube.)*
-3. **Microphone (Optional)**: Tap **Request Microphone** to enable speech-to-text commands.
-4. **Notifications (Optional)**: Allow notifications so the floating overlay foreground control remains visible.
-5. **Battery Optimization (Optional)**: On 4 GB RAM / Android 15 devices, exempt KALDA AI if you want longer background overlay persistence.
+## 2. Configure Permissions (Permissions Checklist)
+Open **Settings -> Permissions Checklist** inside KALDA AI. Granted permissions turn green automatically; tap any missing item to fix it in one tap:
+1. **Accessibility Service**: Enable **KALDA AI** so the assistant can read screens, click, type, scroll, and summon with **Volume Up + Volume Down**.
+2. **Display Over Other Apps**: Enable to show the 56dp **K** floating bubble, draggable mini bar, and panel over any app.
+3. **Microphone / Notifications / Battery Unrestricted (Optional)**: Recommended for voice commands and stable background overlay operation.
 
-## 3. Configure AI Providers
-1. Open the **API** (Marketplace) tab.
-2. Tap **Configure** on **Google Gemini** or **OpenRouter**, or tap **Add API** for a Custom OpenAI-compatible HTTPS endpoint.
-3. Paste your API key (encrypted locally with Android Keystore AES-256-GCM) and tap **Save**, then **Test** to verify live connectivity.
+## 3. Configure API Keys (Leader & Helper)
+1. Open the **API Keys** tab.
+2. Select **Google Gemini · Leader**, enter your Gemini key, and tap **Test Key** or **Save Key & Model**.
+3. Optionally select **OpenRouter · Helper**, enter your OpenRouter key, and save—Gemini stays **Leader** regardless of key entry order and automatically fails over to OpenRouter if rate limited.

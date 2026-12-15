@@ -16,8 +16,8 @@ android {
     applicationId = "com.kalda.ai"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "2.1.1"
+    versionCode = 6
+    versionName = "2.3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -136,6 +136,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
+  implementation(libs.mlkit.text.recognition)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)

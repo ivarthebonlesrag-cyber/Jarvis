@@ -1,7 +1,7 @@
 # KALDA AI — Security Audit Report
 
-**Target Package**: `com.kalda.ai`  
-**Audit Date**: 2026-12-14  
+**Target Package**: `com.kalda.ai` (v2.3.0, versionCode 6)  
+**Audit Date**: 2026-12-15  
 **Scope**: Credential storage, exported components, network security, logging, Room/DataStore, custom endpoints, and autonomous agent action validation.
 
 ## 1. Security Controls Verified

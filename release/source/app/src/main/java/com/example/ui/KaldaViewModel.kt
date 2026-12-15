@@ -169,9 +169,12 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
   fun sendAssistantCommand(rawInput: String, preferredProviderId: String? = null) {
     val clean = rawInput.trim()
     if (clean.isEmpty()) return
-    val convId = userPreferences.value.activeConversationId
-    val allowFallback = userPreferences.value.autoFallbackEnabled
-    val ttsEnabled = userPreferences.value.voiceTtsEnabled
+    val prefsSnapshot = userPreferences.value
+    val convId = prefsSnapshot.activeConversationId
+    val allowFallback = prefsSnapshot.autoFallbackEnabled
+    val ttsEnabled = prefsSnapshot.voiceTtsEnabled
+    val leaderId = prefsSnapshot.leaderProviderId
+    val smartRouting = prefsSnapshot.smartSpeedRouting
 
     viewModelScope.launch {
       _isBusy.value = true
@@ -185,24 +188,35 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
                 conversationId = convId,
                 allowFallback = allowFallback,
                 preferredProviderId = preferredProviderId,
+                leaderProviderId = leaderId,
+                smartSpeedRouting = smartRouting,
                 onStreamingReply = { partial -> _streamingDraft.value = partial },
             )
         _streamingDraft.value = null
+        val usedFallback = outcome.providerUsed?.contains("Fallback", ignoreCase = true) == true
         val role = if (outcome.status == "FAILED") "error" else "assistant"
+        val cleanContent =
+            if (outcome.status == "FAILED") {
+              FriendlyTextFormatter.formatError(outcome.summary, usedOpenRouterFallback = usedFallback)
+            } else {
+              FriendlyTextFormatter.formatAssistantReply(outcome.summary)
+            }
+        val friendlyProvider =
+            FriendlyTextFormatter.formatProviderLabel(outcome.providerUsed, fallbackActive = usedFallback)
         repository.appendMessage(
             conversationId = convId,
             role = role,
-            content = outcome.summary,
-            providerUsed = outcome.providerUsed,
+            content = cleanContent,
+            providerUsed = friendlyProvider,
             modelUsed = outcome.modelUsed,
             latencyMs = outcome.latencyMs,
         )
         if (ttsEnabled && outcome.status == "COMPLETED") {
-          voiceController.speakIfReady(outcome.summary)
+          voiceController.speakIfReady(cleanContent)
         }
       } catch (e: CancellationException) {
         _streamingDraft.value = null
-        repository.appendMessage(convId, role = "system", content = "Task stopped by user.")
+        repository.appendMessage(convId, role = "system", content = "Stopped.")
       } finally {
         _isBusy.value = false
       }
@@ -256,7 +270,17 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repository.updateProviderModel(providerId, modelId)
       repository.setDefaultProvider(providerId)
+      prefsRepo.setLeaderProviderId(providerId)
       _statusBanner.value = "Active model: $modelId"
+    }
+  }
+
+  fun setLeaderProvider(providerId: String) {
+    viewModelScope.launch {
+      repository.setDefaultProvider(providerId)
+      prefsRepo.setLeaderProviderId(providerId)
+      val p = repository.getProviderById(providerId)
+      _statusBanner.value = "Leader set to ${p?.name ?: providerId}"
     }
   }
 
@@ -401,7 +425,7 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
                   baseUrl = baseUrl.trim(),
                   defaultModel = model.trim(),
                   customHeaderName = customHeader.trim().ifBlank { existing.customHeaderName },
-                  isDefault = true,
+                  isDefault = existing.isDefault,
               ),
               enteredApiKey.trim().takeIf { it.isNotEmpty() },
           )
@@ -516,6 +540,10 @@ class KaldaViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setAutoFallbackEnabled(enabled: Boolean) {
     viewModelScope.launch { prefsRepo.setAutoFallbackEnabled(enabled) }
+  }
+
+  fun setSmartSpeedRouting(enabled: Boolean) {
+    viewModelScope.launch { prefsRepo.setSmartSpeedRouting(enabled) }
   }
 
   fun setCustomSystemPrompt(prompt: String) {

@@ -5,11 +5,17 @@ enum class ToolName(val wireName: String) {
   OPEN_URL("open_url"),
   CLICK_ELEMENT("click_element"),
   LONG_CLICK_ELEMENT("long_click_element"),
+  DOUBLE_TAP("double_tap"),
+  DRAG("drag"),
   INPUT_TEXT("input_text"),
+  CLEAR_TEXT("clear_text"),
+  PRESS_ENTER("press_enter"),
   SCROLL("scroll"),
   SWIPE("swipe"),
   GO_BACK("go_back"),
   GO_HOME("go_home"),
+  OPEN_RECENTS("open_recents"),
+  OPEN_NOTIFICATIONS("open_notifications"),
   READ_SCREEN("read_screen"),
   WAIT("wait"),
   STOP_TASK("stop_task");
@@ -25,6 +31,7 @@ data class AgentAction(
     val text: String = "",
     val direction: String = "down",
     val durationMs: Long = 500L,
+    val expectedResult: String = "",
     val requiresConfirmation: Boolean = false,
     val userConfirmed: Boolean = false,
 )
@@ -64,6 +71,7 @@ object ToolRegistry {
       text: String = "",
       direction: String = "down",
       durationMs: Long = 500L,
+      expectedResult: String = "",
       userConfirmed: Boolean = false,
   ): ActionValidationResult {
     val tool = ToolName.fromWire(rawToolName)
@@ -75,14 +83,14 @@ object ToolRegistry {
             target = target.trim(),
             text = text,
             direction = direction.trim().lowercase().ifEmpty { "down" },
-            durationMs = durationMs.coerceIn(100L, 10_000L),
+            durationMs = durationMs.coerceIn(100L, 2_000L),
+            expectedResult = expectedResult.trim(),
             userConfirmed = userConfirmed,
         )
     )
   }
 
   fun validateAction(action: AgentAction): ActionValidationResult {
-    // Block shell/command injection patterns in any parameter
     val combined = "${action.target} ${action.text}".lowercase()
     if (combined.contains(";/") || combined.contains("&&") || combined.contains("`")) {
       return ActionValidationResult.Rejected("Blocked unsafe command delimiter in action payload.")
@@ -101,9 +109,15 @@ object ToolRegistry {
         }
       }
       ToolName.CLICK_ELEMENT,
-      ToolName.LONG_CLICK_ELEMENT -> {
+      ToolName.LONG_CLICK_ELEMENT,
+      ToolName.DOUBLE_TAP -> {
         if (action.target.isBlank()) {
-          return ActionValidationResult.Rejected("${action.tool.wireName} requires a target label or node ID.")
+          return ActionValidationResult.Rejected("${action.tool.wireName} requires a target #number, label, or x,y.")
+        }
+      }
+      ToolName.DRAG -> {
+        if (action.target.isBlank() || action.text.isBlank()) {
+          return ActionValidationResult.Rejected("drag requires both start ('target') and end ('text') coordinates or #elements.")
         }
       }
       ToolName.INPUT_TEXT -> {
@@ -117,8 +131,12 @@ object ToolRegistry {
           return ActionValidationResult.Rejected("Invalid scroll/swipe direction '${action.direction}'.")
         }
       }
+      ToolName.CLEAR_TEXT,
+      ToolName.PRESS_ENTER,
       ToolName.GO_BACK,
       ToolName.GO_HOME,
+      ToolName.OPEN_RECENTS,
+      ToolName.OPEN_NOTIFICATIONS,
       ToolName.READ_SCREEN,
       ToolName.WAIT,
       ToolName.STOP_TASK -> Unit

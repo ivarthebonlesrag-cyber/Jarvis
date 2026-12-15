@@ -11,7 +11,11 @@ enum class ProviderType {
   }
 }
 
-data class AiChatMessage(val role: String, val content: String)
+data class AiChatMessage(
+    val role: String,
+    val content: String,
+    val imageBase64: String? = null,
+)
 
 data class AiModelInfo(val id: String, val displayName: String)
 

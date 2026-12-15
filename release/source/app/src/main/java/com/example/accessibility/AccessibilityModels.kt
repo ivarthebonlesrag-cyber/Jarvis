@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class ScreenNodeInfo(
+    val index: Int,
     val id: String,
     val className: String,
     val text: String,
@@ -19,43 +20,108 @@ data class ScreenNodeInfo(
 ) {
   val label: String
     get() = text.ifBlank { contentDescription }.ifBlank { id.substringAfterLast('/') }
+
+  val nodeType: String
+    get() = when {
+      className == "OcrText" -> "OcrText"
+      editable -> "Input"
+      checkable -> "Switch"
+      clickable -> "Button"
+      scrollable -> "Scroll"
+      className.contains("Button", true) -> "Button"
+      className.contains("EditText", true) -> "Input"
+      className.contains("TextView", true) -> "Text"
+      className.contains("ImageView", true) -> "Image"
+      else -> className.substringAfterLast('.')
+    }
+
+  val stateSummary: String
+    get() = buildString {
+      if (clickable) append("click,")
+      if (editable) append("edit,")
+      if (scrollable) append("scroll,")
+      if (checkable) append(if (checked) "checked," else "unchecked,")
+      if (isNotEmpty() && last() == ',') setLength(length - 1)
+    }.ifBlank { "view" }
 }
 
 data class AccessibilitySnapshot(
     val isServiceConnected: Boolean = false,
     val activePackage: String = "",
     val windowTitle: String = "",
+    val currentUrl: String = "",
     val nodes: List<ScreenNodeInfo> = emptyList(),
+    val containsWebOrCanvas: Boolean = false,
+    val usedOcrFallback: Boolean = false,
+    val annotatedScreenshotBase64: String? = null,
+    val captureLatencyMs: Long = 0L,
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
-  fun summaryText(maxItems: Int = 24): String {
+  fun isTreeEmptyOrWeak(): Boolean {
+    if (!isServiceConnected) return true
+    if (nodes.isEmpty()) return true
+    val informativeCount = nodes.count { it.label.isNotBlank() && (it.clickable || it.editable || it.text.isNotBlank()) }
+    if (informativeCount < 3) return true
+    if (containsWebOrCanvas && informativeCount < 6) return true
+    return false
+  }
+
+  fun summaryText(maxItems: Int = 90): String {
     if (!isServiceConnected) return "Accessibility service is not connected."
-    if (nodes.isEmpty()) return "Active app: $activePackage (no readable UI nodes)."
-    val filtered = nodes.filter { it.label.isNotBlank() || it.editable || it.clickable || it.scrollable }
+    val appDisplay = friendlyAppLabel(activePackage)
+    val screenDisplay = windowTitle.ifBlank {
+      nodes.firstOrNull { it.label.isNotBlank() && !it.editable }?.label?.take(48) ?: "Main Screen"
+    }
+    val header = buildString {
+      append("App: $appDisplay | Screen: $screenDisplay")
+      if (currentUrl.isNotBlank()) append(" | URL: $currentUrl")
+      if (usedOcrFallback) append(" | OCR: active")
+    }
+    if (nodes.isEmpty()) return "$header\n(No UI nodes found; screenshot/OCR recommended)"
+
+    // Compact deduplicated element list: skip empty elements, shorten long text
+    val seen = HashSet<String>()
+    val compactNodes =
+        nodes.filter { it.label.isNotBlank() || it.editable || it.clickable || it.scrollable }
+            .filter { node ->
+              val shortLabel = node.label.take(40).lowercase()
+              val dedupKey = "${node.nodeType}|$shortLabel|${node.boundsSummary}"
+              seen.add(dedupKey)
+            }
+
     val selected =
-        if (filtered.size <= maxItems) {
-          filtered
+        if (compactNodes.size <= maxItems) {
+          compactNodes
         } else {
-          val interactive = filtered.filter { it.editable || it.clickable || it.scrollable }
-          val staticText = filtered.filterNot { it.editable || it.clickable || it.scrollable }
-          (interactive + staticText).take(maxItems)
+          val interactive = compactNodes.filter { it.editable || it.clickable || it.scrollable || it.checkable }
+          val passive = compactNodes.filterNot { it.editable || it.clickable || it.scrollable || it.checkable }
+          (interactive + passive).take(maxItems)
         }
+
     val readable =
         selected.joinToString("\n") { node ->
-          val flags = buildList {
-            if (node.clickable) add("btn")
-            if (node.editable) add("input")
-            if (node.scrollable) add("scroll")
-          }
-          val tag = if (flags.isNotEmpty()) "[${flags.joinToString(",")}] " else ""
-          "- $tag${node.label.ifBlank { node.className.substringAfterLast('.') }}"
+          val cleanText = node.label.replace("\n", " ").take(64)
+          "#${node.index} ${node.nodeType} \"$cleanText\" [${node.stateSummary}] (${node.boundsSummary})"
         }
-    val header =
-        buildString {
-          append("Active package: ${activePackage.ifBlank { "unknown" }}")
-          if (windowTitle.isNotBlank()) append(" ($windowTitle)")
+    return "$header (${selected.size} elements)\n$readable"
+  }
+
+  companion object {
+    fun friendlyAppLabel(pkg: String): String =
+        when (pkg.lowercase()) {
+          "com.android.chrome" -> "Chrome"
+          "com.google.android.youtube" -> "YouTube"
+          "com.google.android.apps.youtube.music" -> "YouTube Music"
+          "com.google.android.googlequicksearchbox" -> "Google"
+          "com.android.settings" -> "Settings"
+          "com.spotify.music" -> "Spotify"
+          "com.google.android.gm" -> "Gmail"
+          "com.google.android.apps.maps" -> "Maps"
+          "com.android.vending" -> "Play Store"
+          "com.kalda.ai" -> "KALDA AI"
+          "" -> "System"
+          else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
         }
-    return "$header\n$readable"
   }
 }
 
@@ -70,9 +136,24 @@ interface AccessibilityActionPerformer {
 
   suspend fun longClickElement(query: String): AccessibilityActionResult
 
+  suspend fun doubleTap(query: String): AccessibilityActionResult =
+      AccessibilityActionResult.Failed("Double tap unsupported on this performer.")
+
+  suspend fun drag(fromQuery: String, toQuery: String): AccessibilityActionResult =
+      AccessibilityActionResult.Failed("Drag unsupported on this performer.")
+
   suspend fun inputText(targetQuery: String, text: String): AccessibilityActionResult
 
+  suspend fun clearText(targetQuery: String): AccessibilityActionResult =
+      AccessibilityActionResult.Failed("Clear text unsupported on this performer.")
+
+  suspend fun pressEnter(targetQuery: String = ""): AccessibilityActionResult =
+      AccessibilityActionResult.Failed("Press Enter unsupported on this performer.")
+
   suspend fun scroll(direction: String): AccessibilityActionResult
+
+  suspend fun scrollUntilFound(direction: String, targetQuery: String): AccessibilityActionResult =
+      scroll(direction)
 
   suspend fun swipe(direction: String): AccessibilityActionResult
 
@@ -80,11 +161,21 @@ interface AccessibilityActionPerformer {
 
   suspend fun goHome(): AccessibilityActionResult
 
+  suspend fun openRecents(): AccessibilityActionResult =
+      AccessibilityActionResult.Failed("Recents unsupported on this performer.")
+
+  suspend fun openNotifications(): AccessibilityActionResult =
+      AccessibilityActionResult.Failed("Notifications unsupported on this performer.")
+
   suspend fun openApp(appNameOrPackage: String): AccessibilityActionResult
 
   suspend fun openUrl(httpsUrl: String): AccessibilityActionResult
 
   suspend fun readScreen(): AccessibilitySnapshot
+
+  suspend fun readScreenHybrid(forceScreenshot: Boolean = false): AccessibilitySnapshot = readScreen()
+
+  suspend fun awaitUiSettle(quietMs: Long = 300L, maxTimeoutMs: Long = 2000L): Long = 0L
 }
 
 /**

@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -21,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
@@ -55,12 +61,15 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiModelInfo
 import com.example.data.local.AiProviderEntity
+import com.example.ui.FriendlyTextFormatter
 import com.example.ui.ModelLoadUiState
+import com.example.ui.theme.KALDA_TRANSITION_MS
 import com.example.ui.theme.LocalKaldaColors
 
 @Composable
 fun MarketplaceScreen(
     providers: List<AiProviderEntity>,
+    leaderProviderId: String,
     maskedKeys: Map<String, String>,
     testStatuses: Map<String, String>,
     modelLoadStates: Map<String, ModelLoadUiState>,
@@ -82,6 +91,7 @@ fun MarketplaceScreen(
             isFallback: Boolean,
         ) -> String?,
     onToggleEnabled: (String, Boolean) -> Unit,
+    onSetLeader: (String) -> Unit,
     onSetFallback: (String) -> Unit,
     onDeleteProvider: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -184,42 +194,51 @@ fun MarketplaceScreen(
   LazyColumn(
       modifier = modifier.fillMaxSize().testTag("marketplace_list"),
       contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
   ) {
     item {
       Column(
           modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Text(text = "API & Models", style = MaterialTheme.typography.headlineSmall)
+        val leaderName = providers.firstOrNull { it.id == leaderProviderId }?.name ?: "Google Gemini"
+        Text(text = "API Keys", style = MaterialTheme.typography.headlineSmall)
         Text(
-            text = "Plug in any API key · Customise endpoint & instructions without testing · Load all models",
+            text = "Leader: $leaderName · Key entry order never overrides Leader",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("leader_status_text"),
         )
 
-        // Provider Selector Row (Gemini, OpenRouter, Custom, + Add)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
           providers.forEach { p ->
+            val isLeader = p.id == leaderProviderId
+            val isHelper = !isLeader && (p.isFallback || p.id == "openrouter_official")
+            val roleLabel =
+                when {
+                  isLeader -> "${p.name} · Leader"
+                  isHelper -> "${p.name} · Helper"
+                  else -> p.name
+                }
             FilterChip(
                 selected = !creatingNewCustom && selectedEntity?.id == p.id,
                 onClick = {
                   creatingNewCustom = false
                   selectedProviderId = p.id
                 },
-                label = {
-                  Text(if (p.isDefault) "${p.name} (Active)" else p.name)
-                },
+                shape = RoundedCornerShape(16.dp),
+                label = { Text(roleLabel) },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("provider_chip_${p.id}"),
             )
           }
           OutlinedButton(
               onClick = { creatingNewCustom = true },
+              shape = RoundedCornerShape(16.dp),
               modifier = Modifier.heightIn(min = 48.dp).testTag("add_provider_button"),
           ) {
             Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -229,19 +248,53 @@ fun MarketplaceScreen(
       }
     }
 
-    // Step 1 & 2: API Key, Endpoint Routing Clarity, Customise Panel & Load Models
+    // Provider Key & Routing Card
     item {
+      val isLeader = selectedEntity?.id == leaderProviderId
+      val isHelper =
+          selectedEntity != null &&
+              !isLeader &&
+              (selectedEntity.isFallback || selectedEntity.id == "openrouter_official")
       KaldaSectionCard(modifier = Modifier.widthIn(max = 760.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (creatingNewCustom) "New Custom API" else selectedEntity?.name ?: "Provider",
-                style = MaterialTheme.typography.titleMedium,
-            )
+          Column(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                  text = if (creatingNewCustom) "New Custom API" else selectedEntity?.name ?: "Provider",
+                  style = MaterialTheme.typography.titleMedium,
+              )
+              if (isLeader || isHelper) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border =
+                        BorderStroke(
+                            1.dp,
+                            if (isLeader) MaterialTheme.colorScheme.primary
+                            else LocalKaldaColors.current.subtleBorder,
+                        ),
+                ) {
+                  Text(
+                      text = if (isLeader) "Leader" else "Helper",
+                      style = MaterialTheme.typography.labelSmall,
+                      color =
+                          if (isLeader) MaterialTheme.colorScheme.primary
+                          else MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                  )
+                }
+              }
+            }
             StatusDotText(
                 label = "Keystore",
                 active = masked != "Not configured",
@@ -274,14 +327,17 @@ fun MarketplaceScreen(
             label = {
               Text(
                   if (masked == "Not configured") "Enter API Key"
-                  else "API Key (leave blank to use saved)"
+                  else "API Key (leave blank to keep saved)"
               )
             },
             singleLine = true,
             visualTransformation =
                 if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
-              IconButton(onClick = { showKey = !showKey }) {
+              IconButton(
+                  onClick = { showKey = !showKey },
+                  modifier = Modifier.size(48.dp),
+              ) {
                 Icon(
                     imageVector =
                         if (showKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
@@ -292,9 +348,8 @@ fun MarketplaceScreen(
             modifier = Modifier.fillMaxWidth().testTag("provider_key_input"),
         )
 
-        // Clear endpoint & header location badge so API routing is always explicit
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = BorderStroke(1.dp, LocalKaldaColors.current.subtleBorder),
             modifier = Modifier.fillMaxWidth().testTag("api_endpoint_info"),
@@ -321,17 +376,17 @@ fun MarketplaceScreen(
           }
         }
 
-        // Plug-in Actions Row: Customise + Save Key (No Test Required)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           OutlinedButton(
               onClick = { showCustomisePanel = !showCustomisePanel },
+              shape = RoundedCornerShape(16.dp),
               modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("customise_api_button"),
           ) {
             Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text(if (showCustomisePanel) "  Hide Customise" else "  Customise")
+            Text(if (showCustomisePanel) "  Hide" else "  Customise")
           }
           OutlinedButton(
               onClick = {
@@ -346,26 +401,31 @@ fun MarketplaceScreen(
                         apiKeyInput.takeIf { it.isNotBlank() },
                         customHeaderInput,
                         selectedEntity?.enabled ?: true,
-                        true,
+                        selectedEntity?.isDefault ?: false,
                         selectedEntity?.isFallback ?: false,
                     )
-                validationError = err
+                validationError = err?.let { FriendlyTextFormatter.formatError(it) }
                 if (err == null) {
                   onSaveCustomPrompt(customPromptInput)
-                  customSaveMessage = "Saved API key & routing for $targetName (without running Test)."
+                  customSaveMessage = "Saved API key & routing for $targetName."
                   if (creatingNewCustom) pendingSelectByName = targetName
                 }
               },
+              shape = RoundedCornerShape(16.dp),
               modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_key_no_test_button"),
           ) {
             Text("Save Key (No Test)")
           }
         }
 
-        AnimatedVisibility(visible = showCustomisePanel || creatingNewCustom) {
+        AnimatedVisibility(
+            visible = showCustomisePanel || creatingNewCustom,
+            enter = fadeIn(tween(KALDA_TRANSITION_MS)) + expandVertically(tween(KALDA_TRANSITION_MS)),
+            exit = fadeOut(tween(KALDA_TRANSITION_MS)) + shrinkVertically(tween(KALDA_TRANSITION_MS)),
+        ) {
           Column(
-              modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("api_customise_panel"),
-              verticalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("api_customise_panel"),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Text(
                 text = "Customise API Routing & Instructions",
@@ -414,6 +474,7 @@ fun MarketplaceScreen(
                             }
                           }
                         },
+                        shape = RoundedCornerShape(16.dp),
                         label = { Text(label) },
                         modifier = Modifier.heightIn(min = 48.dp).testTag("custom_type_$typeKey"),
                     )
@@ -439,7 +500,7 @@ fun MarketplaceScreen(
             OutlinedTextField(
                 value = customPromptInput,
                 onValueChange = { customPromptInput = it },
-                label = { Text("Custom AI Instructions (optional behavior / preferred apps)") },
+                label = { Text("Custom AI Instructions (optional behavior)") },
                 minLines = 2,
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth().testTag("custom_system_prompt_input"),
@@ -458,16 +519,17 @@ fun MarketplaceScreen(
                           apiKeyInput.takeIf { it.isNotBlank() },
                           customHeaderInput,
                           selectedEntity?.enabled ?: true,
-                          true,
+                          selectedEntity?.isDefault ?: false,
                           selectedEntity?.isFallback ?: false,
                       )
-                  validationError = err
+                  validationError = err?.let { FriendlyTextFormatter.formatError(it) }
                   if (err == null) {
                     onSaveCustomPrompt(customPromptInput)
-                    customSaveMessage = "Saved custom endpoint, header & AI instructions (no Test needed)."
+                    customSaveMessage = "Saved custom routing & instructions."
                     if (creatingNewCustom) pendingSelectByName = targetName
                   }
                 },
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_customise_button"),
             ) {
               Text("Save Customisation (No Test)")
@@ -495,6 +557,7 @@ fun MarketplaceScreen(
               )
             },
             enabled = !loadState.isLoading,
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("load_models_button"),
         ) {
           if (loadState.isLoading) {
@@ -511,8 +574,11 @@ fun MarketplaceScreen(
         }
 
         if (!loadState.statusMessage.isNullOrBlank()) {
+          val cleanMsg =
+              if (loadState.isError) FriendlyTextFormatter.formatError(loadState.statusMessage)
+              else loadState.statusMessage
           Text(
-              text = loadState.statusMessage,
+              text = cleanMsg,
               style = MaterialTheme.typography.bodySmall,
               color =
                   if (loadState.isError) LocalKaldaColors.current.error
@@ -523,11 +589,11 @@ fun MarketplaceScreen(
       }
     }
 
-    // Step 3 & 4: Pick Any Model (Unrestricted) + Save & Optional Live Test
+    // Model Selection & Test Key Card
     item {
       KaldaSectionCard(modifier = Modifier.widthIn(max = 760.dp)) {
         Text(
-            text = "Model Choice & Optional Test",
+            text = "Model & Key Verification",
             style = MaterialTheme.typography.titleMedium,
         )
         OutlinedTextField(
@@ -555,19 +621,20 @@ fun MarketplaceScreen(
                         apiKeyInput.takeIf { it.isNotBlank() },
                         customHeaderInput,
                         selectedEntity?.enabled ?: true,
-                        true,
+                        selectedEntity?.isDefault ?: false,
                         selectedEntity?.isFallback ?: false,
                     )
-                validationError = err
+                validationError = err?.let { FriendlyTextFormatter.formatError(it) }
                 if (err == null && creatingNewCustom) {
                   pendingSelectByName = targetName
                 } else if (err == null) {
                   creatingNewCustom = false
                 }
               },
+              shape = RoundedCornerShape(16.dp),
               modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_provider_button"),
           ) {
-            Text("Save & Set Active")
+            Text("Save Key & Model")
           }
           OutlinedButton(
               onClick = {
@@ -581,9 +648,11 @@ fun MarketplaceScreen(
                     customHeaderInput,
                 )
               },
+              shape = RoundedCornerShape(16.dp),
               modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_model_button"),
           ) {
-            Text("Test Model")
+            Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("  Test Key")
           }
         }
 
@@ -596,39 +665,49 @@ fun MarketplaceScreen(
         }
 
         if (!testStatus.isNullOrBlank()) {
+          val isConnected = testStatus.startsWith("Connected")
+          val displayStatus =
+              if (isConnected) testStatus else FriendlyTextFormatter.formatError(testStatus)
           Surface(
-              shape = RoundedCornerShape(12.dp),
+              shape = RoundedCornerShape(16.dp),
               color = MaterialTheme.colorScheme.surfaceContainerHigh,
               border =
                   BorderStroke(
                       1.dp,
-                      if (testStatus.startsWith("Connected")) LocalKaldaColors.current.success
-                      else LocalKaldaColors.current.subtleBorder,
+                      if (isConnected) LocalKaldaColors.current.success
+                      else LocalKaldaColors.current.error,
                   ),
               modifier = Modifier.fillMaxWidth().testTag("provider_test_result"),
           ) {
             Text(
-                text = testStatus,
+                text = displayStatus,
                 style = MaterialTheme.typography.bodySmall,
                 color =
-                    if (testStatus.startsWith("Connected")) LocalKaldaColors.current.success
-                    else MaterialTheme.colorScheme.onSurface,
+                    if (isConnected) LocalKaldaColors.current.success
+                    else LocalKaldaColors.current.error,
                 modifier = Modifier.padding(12.dp),
             )
           }
         }
 
         if (selectedEntity != null) {
+          val isCurrentLeader = selectedEntity.id == leaderProviderId
           Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
           ) {
             TextButton(
-                onClick = { onSetFallback(selectedEntity.id) },
-                modifier = Modifier.testTag("set_fallback_${selectedEntity.id}"),
+                onClick = { onSetLeader(selectedEntity.id) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("set_leader_${selectedEntity.id}"),
             ) {
-              Text(if (selectedEntity.isFallback) "Fallback Provider ✓" else "Set as Fallback")
+              Text(if (isCurrentLeader) "Leader (Active)" else "Set as Leader")
+            }
+            TextButton(
+                onClick = { onSetFallback(selectedEntity.id) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("set_fallback_${selectedEntity.id}"),
+            ) {
+              Text(if (selectedEntity.isFallback) "Helper (Active)" else "Set as Helper")
             }
             if (selectedEntity.id.startsWith("custom_")) {
               IconButton(
@@ -636,7 +715,7 @@ fun MarketplaceScreen(
                     onDeleteProvider(selectedEntity.id)
                     selectedProviderId = "gemini_official"
                   },
-                  modifier = Modifier.testTag("delete_provider_${selectedEntity.id}"),
+                  modifier = Modifier.size(48.dp).testTag("delete_provider_${selectedEntity.id}"),
               ) {
                 Icon(Icons.Outlined.Delete, contentDescription = "Delete custom provider")
               }
@@ -646,7 +725,7 @@ fun MarketplaceScreen(
       }
     }
 
-    // Searchable Loaded Models Catalog
+    // Loaded Models Catalog
     if (loadedList.isNotEmpty()) {
       item {
         Column(
@@ -661,7 +740,7 @@ fun MarketplaceScreen(
           OutlinedTextField(
               value = modelSearch,
               onValueChange = { modelSearch = it },
-              placeholder = { Text("Filter loaded models (e.g. flash, pro, claude, llama)...") },
+              placeholder = { Text("Filter loaded models (e.g. flash, pro, claude)...") },
               singleLine = true,
               modifier = Modifier.fillMaxWidth().testTag("model_search_input"),
           )
@@ -674,7 +753,8 @@ fun MarketplaceScreen(
             modifier =
                 Modifier.fillMaxWidth()
                     .widthIn(max = 760.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable {
                       modelInput = item.id
                       if (selectedEntity != null && !creatingNewCustom) {
@@ -687,12 +767,13 @@ fun MarketplaceScreen(
                             apiKeyInput.takeIf { it.isNotBlank() },
                             customHeaderInput,
                             selectedEntity.enabled,
-                            true,
+                            selectedEntity.isDefault,
                             selectedEntity.isFallback,
                         )
                       }
                     }
                     .testTag("loaded_model_${item.id}"),
+            shape = RoundedCornerShape(16.dp),
             color =
                 if (isPicked) MaterialTheme.colorScheme.surfaceContainerHigh
                 else MaterialTheme.colorScheme.surfaceContainer,
@@ -704,7 +785,7 @@ fun MarketplaceScreen(
                 ),
         ) {
           Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.SpaceBetween,
           ) {

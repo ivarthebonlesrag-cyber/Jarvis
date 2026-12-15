@@ -1,5 +1,8 @@
 package com.example.ui
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -9,7 +12,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -44,6 +47,7 @@ import com.example.ui.screens.MarketplaceScreen
 import com.example.ui.screens.OverlaySettingsScreen
 import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.KALDA_TRANSITION_MS
 import com.example.ui.theme.KaldaTheme
 
 private data class TopNavItem(
@@ -54,7 +58,11 @@ private data class TopNavItem(
 )
 
 @Composable
-fun KaldaApp(viewModel: KaldaViewModel) {
+fun KaldaApp(
+    viewModel: KaldaViewModel,
+    requestedRoute: String? = null,
+    onConsumedRequestedRoute: () -> Unit = {},
+) {
   val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
   val permissions by viewModel.permissions.collectAsStateWithLifecycle()
   val accSnapshot by viewModel.accessibilitySnapshot.collectAsStateWithLifecycle()
@@ -92,8 +100,8 @@ fun KaldaApp(viewModel: KaldaViewModel) {
 
   val topItems = remember {
     listOf(
-        TopNavItem(KaldaRoutes.ASSISTANT, "Assistant", Icons.Outlined.AutoAwesome, "nav_assistant"),
-        TopNavItem(KaldaRoutes.MARKETPLACE, "APIs", Icons.Outlined.Hub, "nav_marketplace"),
+        TopNavItem(KaldaRoutes.ASSISTANT, "Home", Icons.Outlined.AutoAwesome, "nav_assistant"),
+        TopNavItem(KaldaRoutes.MARKETPLACE, "API Keys", Icons.Outlined.Key, "nav_marketplace"),
         TopNavItem(KaldaRoutes.HISTORY, "History", Icons.Outlined.History, "nav_history"),
         TopNavItem(KaldaRoutes.SETTINGS, "Settings", Icons.Outlined.Settings, "nav_settings"),
     )
@@ -104,6 +112,18 @@ fun KaldaApp(viewModel: KaldaViewModel) {
       popUpTo(navController.graph.findStartDestination().id) { saveState = true }
       launchSingleTop = true
       restoreState = true
+    }
+  }
+
+  LaunchedEffect(requestedRoute) {
+    val target = requestedRoute
+    if (!target.isNullOrBlank()) {
+      when (target) {
+        KaldaRoutes.SETTINGS, KaldaRoutes.MARKETPLACE, KaldaRoutes.HISTORY, KaldaRoutes.ASSISTANT ->
+            navigateTop(target)
+        KaldaRoutes.PERMISSIONS, KaldaRoutes.OVERLAY_SETTINGS -> navController.navigate(target)
+      }
+      onConsumedRequestedRoute()
     }
   }
 
@@ -131,7 +151,7 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                       selected = selected,
                       onClick = { navigateTop(item.route) },
                       icon = { Icon(item.icon, contentDescription = item.label) },
-                      label = { Text(item.label) },
+                      label = { Text(item.label, maxLines = 1) },
                       modifier = Modifier.testTag(item.tag),
                   )
                 }
@@ -156,7 +176,7 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                     selected = selected,
                     onClick = { navigateTop(item.route) },
                     icon = { Icon(item.icon, contentDescription = item.label) },
-                    label = { Text(item.label) },
+                    label = { Text(item.label, maxLines = 1) },
                     modifier = Modifier.testTag("rail_${item.tag}"),
                 )
               }
@@ -166,6 +186,10 @@ fun KaldaApp(viewModel: KaldaViewModel) {
           NavHost(
               navController = navController,
               startDestination = KaldaRoutes.ASSISTANT,
+              enterTransition = { fadeIn(animationSpec = tween(KALDA_TRANSITION_MS)) },
+              exitTransition = { fadeOut(animationSpec = tween(KALDA_TRANSITION_MS)) },
+              popEnterTransition = { fadeIn(animationSpec = tween(KALDA_TRANSITION_MS)) },
+              popExitTransition = { fadeOut(animationSpec = tween(KALDA_TRANSITION_MS)) },
               modifier = Modifier.weight(1f).fillMaxSize(),
           ) {
             composable(KaldaRoutes.ASSISTANT) {
@@ -176,10 +200,11 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                   taskState = taskState,
                   voiceState = voiceState,
                   providers = providers,
+                  leaderProviderId = prefs.leaderProviderId,
+                  taskRuns = taskRuns,
+                  taskSteps = taskSteps,
                   permissions = permissions,
                   overlayRunning = overlayRunning,
-                  accessibilitySnapshot = accSnapshot,
-                  playgroundState = playgroundState,
                   onSendCommand = viewModel::sendAssistantCommand,
                   onStopTask = viewModel::stopActiveTask,
                   onStartVoice = viewModel::startVoiceCommand,
@@ -189,17 +214,13 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                   onOpenApiSetup = { navigateTop(KaldaRoutes.MARKETPLACE) },
                   onToggleFloatingOverlay = { viewModel.toggleOverlayService() },
                   onOpenPermissions = { navController.navigate(KaldaRoutes.PERMISSIONS) },
-                  onPlaygroundButtonTap = viewModel::onPlaygroundButtonTap,
-                  onPlaygroundTextChange = viewModel::onPlaygroundTextChange,
-                  onPlaygroundSelectItem = viewModel::onPlaygroundSelectItem,
-                  onPlaygroundNavTrigger = viewModel::onPlaygroundNavTrigger,
-                  onRunPlaygroundSelfTest = viewModel::runPlaygroundAutomationSelfTest,
               )
             }
 
             composable(KaldaRoutes.MARKETPLACE) {
               MarketplaceScreen(
                   providers = providers,
+                  leaderProviderId = prefs.leaderProviderId,
                   maskedKeys = maskedKeys,
                   testStatuses = testStatuses,
                   modelLoadStates = modelLoadStates,
@@ -209,6 +230,7 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                   onTestConfig = viewModel::testProviderConfigLive,
                   onSaveProvider = viewModel::saveProviderConfig,
                   onToggleEnabled = viewModel::setProviderEnabled,
+                  onSetLeader = viewModel::setLeaderProvider,
                   onSetFallback = viewModel::setFallbackProvider,
                   onDeleteProvider = viewModel::deleteProvider,
               )
@@ -236,10 +258,18 @@ fun KaldaApp(viewModel: KaldaViewModel) {
                   overlayRunning = overlayRunning,
                   onDarkThemeChange = viewModel::setDarkTheme,
                   onAutoFallbackChange = viewModel::setAutoFallbackEnabled,
+                  onSmartSpeedChange = viewModel::setSmartSpeedRouting,
                   onVoiceTtsChange = viewModel::setVoiceTtsEnabled,
                   onOpenPermissions = { navController.navigate(KaldaRoutes.PERMISSIONS) },
                   onOpenOverlaySettings = { navController.navigate(KaldaRoutes.OVERLAY_SETTINGS) },
                   onOpenCodebase = { navController.navigate(KaldaRoutes.CODEBASE_EXPLORER) },
+                  accessibilitySnapshot = accSnapshot,
+                  playgroundState = playgroundState,
+                  onPlaygroundButtonTap = viewModel::onPlaygroundButtonTap,
+                  onPlaygroundTextChange = viewModel::onPlaygroundTextChange,
+                  onPlaygroundSelectItem = viewModel::onPlaygroundSelectItem,
+                  onPlaygroundNavTrigger = viewModel::onPlaygroundNavTrigger,
+                  onRunPlaygroundSelfTest = viewModel::runPlaygroundAutomationSelfTest,
               )
             }
 

@@ -1,18 +1,20 @@
 Application Name: KALDA AI
 Package Name: com.kalda.ai
-Version Name: 2.1.1
-Version Code: 4
+Version Name: 2.3.0
+Version Code: 6
 Build Type: DEBUG (debug.keystore signingConfig)
-Build Timestamp: 2026-12-14T21:49:00Z
+Build Timestamp: 2026-12-15T10:25:00Z
 Gradle Version: 9.3.1
 Kotlin Version: 2.4.21
 Compile SDK: 36.1
 Target SDK: 36
 Minimum SDK: 24
-APK Filename: KALDA-AI-debug.apk
-APK SHA-256: c016f12501ee7b0aaa340e2c77550811999b8eb07bb969dd4aae32baeee1cce7
-Build Result: SUCCESS (./gradlew assembleDebug testDebugUnitTest)
-Floating UI Status:
-- Bubble: Drags anywhere on screen, remembers position without forced edge-snapping. Tap expands to panel.
-- Panel: Max 55% screen height. Draggable by its top handle and header row. Shows "KALDA Assistant 2.1.1".
-- Minimize: Prominent "— Minimize" button on panel header and outside tap turn panel into the bubble.
+APK Filename: KALDA-AI-debug.apk (also packaged as KALDA-AI-2.3.0.zip containing KALDA-AI-2.3.0.apk)
+APK SHA-256: e0da3e960f46b9fd1e932de5abd2e761ddd32684574de950e69142dcd07d5418
+Build Result: SUCCESS (./gradlew assembleDebug testDebugUnitTest --no-daemon)
+UI & Floating Overlay Status (2.3.0):
+- Design System: Dark Obsidian (#09090B / #111115 / #18181E / #22222A) + Indigo (#6366F1), 8dp grid, 16dp corners, 48dp min touch targets, 200ms transitions, Outlined Material icons.
+- Bubble: 56dp with K logo, subtle pulse glow while working, 4-state status dot (idle, thinking, acting, error), draggable anywhere + bottom X-to-close target.
+- Mini bar: Draggable 1-line bar with status, input, mic, Stop, and expand.
+- Panel: Max 55% height, header shows "KALDA · 2.3.0", Mini bar, Settings, and Minimize; chat bubbles, live action step list with status icons & durations, quick chips (Read screen, Scroll, Back, Stop), keyboard-safe input.
+- Screens: Home chat, API Keys (Gemini Leader, OpenRouter Helper, Test Key), Task History, Permissions Checklist (green checks + one-tap fix), Settings (v2.3.0).

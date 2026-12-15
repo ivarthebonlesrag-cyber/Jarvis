@@ -22,9 +22,11 @@ data class UserPreferences(
     val darkTheme: Boolean = true,
     val overlayOpacity: Float = 0.92f,
     val overlayBubbleSizeDp: Int = 56,
-    val overlaySnapToEdge: Boolean = true,
+    val overlaySnapToEdge: Boolean = false,
     val voiceTtsEnabled: Boolean = false,
     val autoFallbackEnabled: Boolean = true,
+    val smartSpeedRouting: Boolean = true,
+    val leaderProviderId: String = "gemini_official",
     val activeConversationId: String = "default_session",
     val customSystemPrompt: String = "",
 )
@@ -38,6 +40,8 @@ class UserPreferencesRepository(private val context: Context) {
     val OVERLAY_SNAP_TO_EDGE = booleanPreferencesKey("overlay_snap_to_edge")
     val VOICE_TTS_ENABLED = booleanPreferencesKey("voice_tts_enabled")
     val AUTO_FALLBACK_ENABLED = booleanPreferencesKey("auto_fallback_enabled")
+    val SMART_SPEED_ROUTING = booleanPreferencesKey("smart_speed_routing")
+    val LEADER_PROVIDER_ID = stringPreferencesKey("leader_provider_id")
     val ACTIVE_CONVERSATION_ID = stringPreferencesKey("active_conversation_id")
     val CUSTOM_SYSTEM_PROMPT = stringPreferencesKey("custom_system_prompt")
   }
@@ -56,9 +60,11 @@ class UserPreferencesRepository(private val context: Context) {
                 darkTheme = prefs[Keys.DARK_THEME] ?: true,
                 overlayOpacity = (prefs[Keys.OVERLAY_OPACITY] ?: 0.92f).coerceIn(0.4f, 1.0f),
                 overlayBubbleSizeDp = (prefs[Keys.OVERLAY_BUBBLE_SIZE_DP] ?: 56).coerceIn(48, 72),
-                overlaySnapToEdge = prefs[Keys.OVERLAY_SNAP_TO_EDGE] ?: true,
+                overlaySnapToEdge = prefs[Keys.OVERLAY_SNAP_TO_EDGE] ?: false,
                 voiceTtsEnabled = prefs[Keys.VOICE_TTS_ENABLED] ?: false,
                 autoFallbackEnabled = prefs[Keys.AUTO_FALLBACK_ENABLED] ?: true,
+                smartSpeedRouting = prefs[Keys.SMART_SPEED_ROUTING] ?: true,
+                leaderProviderId = prefs[Keys.LEADER_PROVIDER_ID] ?: "gemini_official",
                 activeConversationId = prefs[Keys.ACTIVE_CONVERSATION_ID] ?: "default_session",
                 customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: "",
             )
@@ -86,6 +92,14 @@ class UserPreferencesRepository(private val context: Context) {
 
   suspend fun setAutoFallbackEnabled(enabled: Boolean) {
     context.settingsDataStore.edit { it[Keys.AUTO_FALLBACK_ENABLED] = enabled }
+  }
+
+  suspend fun setSmartSpeedRouting(enabled: Boolean) {
+    context.settingsDataStore.edit { it[Keys.SMART_SPEED_ROUTING] = enabled }
+  }
+
+  suspend fun setLeaderProviderId(providerId: String) {
+    context.settingsDataStore.edit { it[Keys.LEADER_PROVIDER_ID] = providerId }
   }
 
   suspend fun setActiveConversationId(id: String) {

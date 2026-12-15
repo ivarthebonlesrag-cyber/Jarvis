@@ -1,17 +1,13 @@
-# KALDA AI — Feature Implementation & Verification Status
+# KALDA AI 2.3.0 — Feature Implementation & Verification Status
 
 | Subsystem | Implementation Status | Automated Verification | Physical Device Status |
 | :--- | :--- | :--- | :--- |
-| Obsidian Charcoal & Indigo Material 3 Adaptive UI (`NavigationBar` + `NavigationRail`) | Implemented | Verified (`KaldaUiRobolectricTest` at `w411dp` & `w900dp`) | Pending device install |
-| Assistant-First Flow, Quick Model Picker Sheet, APIs (Load-Pick-Test), History, Settings, Permissions, Overlay, Codebase Explorer | Implemented | Verified (`KaldaUiRobolectricTest`) | Pending device install |
-| Native `KaldaAccessibilityService` (Vol+ & Vol- Summon, Target Window Routing, Coordinate Tap, IME Enter) | Implemented | Config XML (`canRequestFilterKeyEvents`), node priority & bridge verified | `BLOCKED` (no ADB/device in container) |
-| Controlled Accessibility Test Playground (In-App) | Implemented | Verified (button, input, list, selection, nav) | Available on device inside Assistant -> Lab |
-| `KaldaOverlayService` (External Floating Mini-Assistant + Vol+ & Vol- Expand Board) | Implemented | Clamping/snap & denied-permission stop verified | `BLOCKED` (overlay over Chrome/YouTube requires device) |
-| Unrestricted Gemini Live `/models` Loader & REST/SSE Client | Implemented | Verified (`AiGatewayAndTaskEngineTest` via OkHttp Interceptor) | Requires user Gemini key on device |
-| OpenRouter & Custom APIs (Load Models, Endpoint Clarity, Customise & Save Without Test) | Implemented | Verified (`AiGatewayAndTaskEngineTest` + `KaldaUiRobolectricTest`) | Requires user key on device |
-| Automatic Primary -> Secondary Provider Failover | Implemented | Verified (HTTP 503 failover test) | Ready |
+| Dark Obsidian & Indigo UI (8dp grid, 16dp corners, 48dp targets, 200ms transitions) | Implemented | Verified (`KaldaUiRobolectricTest` at `w360dp@1.4x`, `w411dp`, `w900dp`) | Ready on device |
+| Home Chat (User/AI bubbles, Live & Recent Action Step List, Voice CTA, Quick Prompts) | Implemented | Verified (`KaldaUiRobolectricTest`) | Ready on device |
+| Permissions Checklist (Green checks when granted, one-tap fix buttons) | Implemented | Verified (`KaldaUiRobolectricTest`) | Ready on device |
+| API Keys Screen (Gemini marked Leader, OpenRouter marked Helper, Test Key, Customise) | Implemented | Verified (`KaldaUiRobolectricTest` + `AiGatewayAndTaskEngineTest`) | Requires user keys |
+| Friendly Errors & Step Formatting (`"Gemini is rate limited, using OpenRouter for now."`) | Implemented | Verified (`ServiceAndPrefsTest`) | Ready on device |
+| Task History Screen (Formatted durations + `ActionStepList` icons & timings) | Implemented | Verified (`KaldaUiRobolectricTest`) | Ready on device |
+| Floating Overlay 2.3.0 (56dp K bubble w/ glow & 4-state dot, draggable Mini bar, Panel w/ step list & quick chips) | Implemented | Bounds clamping, actions & permission guard verified (`ServiceAndPrefsTest`) | `BLOCKED` (interactive drag/glow requires device) |
+| Native `KaldaAccessibilityService` & Autonomous Task Engine (Unchanged in 2.3.0) | Implemented | Verified (`AiGatewayAndTaskEngineTest`) | `BLOCKED` (no ADB/device in container) |
 | Encrypted Credential Storage (`AndroidKeyStore` AES-GCM) | Implemented | Verified (`SecurityAndValidationTest`) | Hardware Keystore on device |
-| Multi-Step Observe->Act Autonomous Task Engine & Allowlisted `ToolRegistry` | Implemented | Verified (2-turn fenced JSON Observe->Act + `open google` in `AiGatewayAndTaskEngineTest`) | Ready |
-| Room & DataStore Persistence (incl. Custom AI Prompt & Task Recovery) | Implemented | Verified (`AiGatewayAndTaskEngineTest`, `ServiceAndPrefsTest`) | Ready |
-| Voice Input (`SpeechRecognizer`) & TTS (`TextToSpeech`) | Implemented | Permission-denied degradation verified | Requires physical mic on device |
-| Wake-Word Detection | `NOT_IMPLEMENTED` | N/A | N/A |

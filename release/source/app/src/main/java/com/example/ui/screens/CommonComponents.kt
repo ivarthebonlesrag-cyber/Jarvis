@@ -12,8 +12,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -25,7 +28,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.TaskStepEntity
+import com.example.ui.FriendlyTextFormatter
 import com.example.ui.theme.LocalKaldaColors
 
 object KaldaRoutes {
@@ -53,7 +59,7 @@ fun KaldaSectionCard(
   ) {
     Column(
         modifier = Modifier.padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
     )
   }
@@ -87,6 +93,55 @@ fun StatusDotText(
 }
 
 @Composable
+fun ActionStepList(
+    steps: List<TaskStepEntity>,
+    modifier: Modifier = Modifier,
+) {
+  val semantic = LocalKaldaColors.current
+  Column(
+      modifier = modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    steps.forEach { step ->
+      val (icon, tint) =
+          when (step.status.uppercase()) {
+            "SUCCESS", "COMPLETED" -> Icons.Outlined.CheckCircle to semantic.success
+            "FAILED", "CANCELLED" -> Icons.Outlined.ErrorOutline to semantic.error
+            else -> Icons.Outlined.Schedule to MaterialTheme.colorScheme.primary
+          }
+      val durationLabel = FriendlyTextFormatter.formatDuration(step.latencyMs)
+      Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = step.status.lowercase(),
+            tint = tint,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = FriendlyTextFormatter.formatStepTitle(step),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (durationLabel.isNotEmpty()) {
+          Text(
+              text = durationLabel,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
 fun KaldaEmptyState(
     icon: ImageVector,
     title: String,
@@ -104,13 +159,13 @@ fun KaldaEmptyState(
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.size(36.dp),
     )
-    Spacer(modifier = Modifier.height(12.dp))
+    Spacer(modifier = Modifier.height(16.dp))
     Text(
         text = title,
         style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.onSurface,
     )
-    Spacer(modifier = Modifier.height(6.dp))
+    Spacer(modifier = Modifier.height(8.dp))
     Text(
         text = subtitle,
         style = MaterialTheme.typography.bodyMedium,

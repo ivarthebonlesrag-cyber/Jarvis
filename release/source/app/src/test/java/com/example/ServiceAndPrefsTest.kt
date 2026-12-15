@@ -31,6 +31,8 @@ class ServiceAndPrefsTest {
     repo1.setOverlayOpacity(0.75f)
     repo1.setOverlayBubbleSizeDp(64)
     repo1.setVoiceTtsEnabled(true)
+    repo1.setSmartSpeedRouting(false)
+    repo1.setLeaderProviderId("gemini_official")
 
     val repo2 = UserPreferencesRepository(context)
     val loaded = repo2.preferences.first()
@@ -38,6 +40,8 @@ class ServiceAndPrefsTest {
     assertEquals(0.75f, loaded.overlayOpacity, 0.01f)
     assertEquals(64, loaded.overlayBubbleSizeDp)
     assertTrue(loaded.voiceTtsEnabled)
+    assertFalse(loaded.smartSpeedRouting)
+    assertEquals("gemini_official", loaded.leaderProviderId)
   }
 
   @Test
@@ -60,5 +64,40 @@ class ServiceAndPrefsTest {
     controller.create().startCommand(0, 1)
     assertFalse(OverlayRuntimeState.isRunning.value)
     controller.destroy()
+  }
+
+  @Test
+  fun `overlay service defines start stop open_panel actions and version 2_3_0`() {
+    assertEquals("com.kalda.ai.action.START_OVERLAY", KaldaOverlayService.ACTION_START)
+    assertEquals("com.kalda.ai.action.STOP_OVERLAY", KaldaOverlayService.ACTION_STOP)
+    assertEquals("com.kalda.ai.action.OPEN_PANEL", KaldaOverlayService.ACTION_OPEN_PANEL)
+    assertEquals("2.3.0", BuildConfig.VERSION_NAME)
+    assertEquals(6, BuildConfig.VERSION_CODE)
+  }
+
+  @Test
+  fun `friendly text formatter maps rate limits stack traces and step labels cleanly`() {
+    assertEquals(
+        "Gemini is rate limited, using OpenRouter for now.",
+        com.example.ui.FriendlyTextFormatter.formatError(
+            "Gemini rate limit exceeded (HTTP 429)",
+            usedOpenRouterFallback = true,
+        ),
+    )
+    assertEquals(
+        "Something went wrong while completing that step. Please try again.",
+        com.example.ui.FriendlyTextFormatter.formatError(
+            "java.lang.IllegalStateException: crash\n\tat com.example.Engine.run(Engine.kt:10)"
+        ),
+    )
+    assertEquals(
+        "Gemini is rate limited, using OpenRouter for now",
+        com.example.ui.FriendlyTextFormatter.formatProviderLabel(
+            providerUsed = "OpenRouter Fallback",
+            fallbackActive = true,
+        ),
+    )
+    assertEquals("420ms", com.example.ui.FriendlyTextFormatter.formatDuration(420L))
+    assertEquals("1.5s", com.example.ui.FriendlyTextFormatter.formatDuration(1500L))
   }
 }
